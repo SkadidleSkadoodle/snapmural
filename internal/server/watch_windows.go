@@ -10,9 +10,9 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vdesk"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vdesk"
 )
 
 var procGetSystemMetrics = windows.NewLazySystemDLL("user32.dll").NewProc("GetSystemMetrics")
@@ -46,6 +46,9 @@ func (s *Server) watchMonitors() {
 			continue
 		}
 		last = sig
+		if s.away.Load() {
+			continue
+		}
 		s.endOverlay(false)
 		if ok, seen, total := s.waitExplorer(); !ok {
 			// Don't span onto the monitors a stale Explorer still knows.
@@ -61,7 +64,7 @@ func (s *Server) watchMonitors() {
 }
 
 // checkShown repairs the wallpaper at startup if the monitors changed while
-// Spanwall wasn't running (see app.RepaintReason).
+// Snapmural wasn't running (see app.RepaintReason).
 func (s *Server) checkShown() {
 	if ok, seen, total := s.waitExplorer(); !ok {
 		s.log.Printf("startup check skipped: explorer sees %d of %d monitors", seen, total)
@@ -108,6 +111,9 @@ func (s *Server) reapply(sess *app.Session) error {
 // individual and panorama desktop modes.
 func (s *Server) watchDesktops() {
 	err := vdesk.Watch(func(id string) {
+		if s.away.Load() {
+			return
+		}
 		start := time.Now()
 		v, err := s.session(func(sess *app.Session) (any, error) {
 			req, err := sess.DesktopRequest(id)

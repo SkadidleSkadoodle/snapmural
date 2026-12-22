@@ -1,4 +1,4 @@
-// Package tray shows Spanwall's notification-area icon and registers its
+// Package tray shows Snapmural's notification-area icon and registers its
 // global hotkeys, on one Windows UI thread.
 package tray
 

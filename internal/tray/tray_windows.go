@@ -157,7 +157,7 @@ type msg struct {
 var (
 	classOnce      sync.Once
 	classErr       error
-	className      = windows.StringToUTF16Ptr("SpanwallTray")
+	className      = windows.StringToUTF16Ptr("SnapmuralTray")
 	taskbarCreated uintptr
 	mu             sync.Mutex
 	cur            *Tray // the one running tray (callbacks need it)
@@ -221,7 +221,7 @@ func (t *Tray) run(ready chan<- error) {
 		return
 	}
 	inst, _, _ := pGetModuleHandleW.Call(0)
-	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Spanwall"))),
+	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("Snapmural"))),
 		0, 0, 0, 0, 0, 0, 0, inst, 0)
 	if hwnd == 0 {
 		ready <- fmt.Errorf("tray: CreateWindowEx: %w", err)

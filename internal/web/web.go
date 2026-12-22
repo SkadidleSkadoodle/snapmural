@@ -30,7 +30,7 @@ func Handler() http.Handler {
 }
 
 func devDir() string {
-	if d := os.Getenv("SPANWALL_WEB_DIR"); d != "" {
+	if d := os.Getenv("SNAPMURAL_WEB_DIR"); d != "" {
 		return d
 	}
 	exe, err := os.Executable()

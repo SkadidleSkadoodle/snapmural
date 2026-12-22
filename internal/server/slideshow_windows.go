@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vdesk"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/live"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vdesk"
+	"github.com/SkadidleSkadoodle/snapmural/internal/web"
 )
 
 var rng = rand.New(rand.NewSource(time.Now().UnixNano()))
@@ -24,60 +26,85 @@ func interval(ss config.Slideshow) time.Duration {
 	return time.Duration(ss.IntervalMin) * time.Minute
 }
 
-// slideStep shows the next (or previous) image set.
+// Which kinds of wallpaper an album holds.
+func albumLive(src string) bool   { return src != "" && src != "fav" }
+func albumImages(src string) bool { return src != "live" && src != "livefav" }
+
+// slideStep shows the next (or previous) wallpaper of the album: a scene, or
+// a set of images.
 func (s *Server) slideStep(back bool) (any, error) {
 	s.endOverlay(false)
-	if s.liveAlbum() {
-		return s.liveStep(back)
-	}
+	scene := false
 	v, err := s.session(func(sess *app.Session) (any, error) {
-		dir := wallpaperDir(sess.Cfg)
-		lib, err := app.Library(dir)
+		c := sess.Cfg
+		ss, dir := c.Slideshow, wallpaperDir(c)
+		var images, scenes []string
+		if albumImages(ss.Source) {
+			lib, err := app.Library(dir)
+			if err != nil {
+				return nil, err
+			}
+			for _, im := range lib {
+				images = append(images, im.Name)
+			}
+		}
+		if albumLive(ss.Source) && haveWebView() {
+			for _, si := range libraryScenes(c) {
+				scenes = append(scenes, liveKey(si.Name))
+			}
+		}
+		names := append(append([]string{}, images...), scenes...)
+		// Start the history with what is on screen now, so "previous" can
+		// return to it.
+		if !back && len(ss.History) == 0 {
+			if cur := onScreen(c, dir); cur != nil {
+				ss.History = [][]string{cur}
+			}
+		}
+		weights := app.SlideWeights(names, c)
+		if !back {
+			some := false
+			for _, v := range weights {
+				some = some || v > 0
+			}
+			if !some {
+				return nil, fmt.Errorf("%s has nothing to show yet", albumName(ss.Source))
+			}
+		}
+		pick, hist, err := app.PickSlides(names, ss, 1, back, rng, weights)
 		if err != nil {
 			return nil, err
 		}
-		names := make([]string, len(lib))
-		for i, im := range lib {
-			names[i] = im.Name
-		}
-		ss := sess.Cfg.Slideshow
-		// Start the history with what is on screen now (if it came from the
-		// folder), so "previous" can return to it.
-		if !back && len(ss.History) == 0 {
-			if la := sess.Cfg.LastApplied; la != nil && len(la.Images) > 0 {
-				var cur []string
-				for _, p := range la.Images {
-					if strings.EqualFold(filepath.Dir(p), filepath.Clean(dir)) {
-						cur = append(cur, filepath.Base(p))
-					}
-				}
-				if len(cur) == len(la.Images) {
-					ss.History = [][]string{cur}
-				}
+		next := func() error {
+			c.Slideshow.History = hist
+			if c.Slideshow.Enabled {
+				c.Slideshow.Next = time.Now().Add(interval(ss)).Format(time.RFC3339)
 			}
+			return sess.Save()
+		}
+		name, isLive := strings.CutPrefix(pick[0], livePrefix)
+		if !isLive && !albumImages(ss.Source) {
+			isLive = true // history from before scenes had their prefix
+		}
+		if isLive {
+			if _, _, err := live.Open(web.FS(), scenesDir(), name+".js"); err != nil {
+				return nil, err
+			}
+			scene = true
+			c.Live.Scene, c.Live.Enabled = name, true
+			return map[string]any{"scene": name, "images": []string{name}}, next()
 		}
 		mode := ss.Mode
 		if mode == "" {
 			mode = "span"
 		}
-		count := app.SlideshowCount(mode, len(sess.SpanGroups()), len(sess.Monitors))
-		weights := app.SlideWeights(lib, sess.Cfg, period(sess.Cfg, time.Now()))
-		if !back {
-			any := false
-			for _, v := range weights {
-				any = any || v > 0
+		// Each group or monitor gets its own image.
+		if count := app.SlideshowCount(mode, len(sess.SpanGroups()), len(sess.Monitors)); !back && count > 1 {
+			ss.History = hist
+			if more, _, err := app.PickSlides(images, ss, count-1, false, rng, weights); err == nil {
+				pick = append(pick, more...)
+				hist[len(hist)-1] = pick
 			}
-			if !any && ss.Source != "" {
-				name := ss.Source
-				if name == "fav" {
-					name = "Favourites"
-				}
-				return nil, fmt.Errorf("the %s album has nothing to show yet", name)
-			}
-		}
-		pick, hist, err := app.PickSlides(names, ss, count, back, rng, weights)
-		if err != nil {
-			return nil, err
 		}
 		imgs := make([]string, len(pick))
 		for i, n := range pick {
@@ -87,12 +114,21 @@ func (s *Server) slideStep(back bool) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		sess.Cfg.Slideshow.History = hist
-		if sess.Cfg.Slideshow.Enabled {
-			sess.Cfg.Slideshow.Next = time.Now().Add(interval(ss)).Format(time.RFC3339)
+		if err := s.liveOff(sess); err != nil {
+			return nil, err
 		}
-		return map[string]any{"images": pick, "mode": mode, "totalMs": res.TotalMS}, sess.Save()
+		return map[string]any{"images": pick, "mode": mode, "totalMs": res.TotalMS}, next()
 	})
+	if scene && err == nil {
+		s.liveSync()
+		s.liveSend("reload")
+		s.live.mu.Lock()
+		s.live.watchVer = ""
+		s.live.mu.Unlock()
+		s.events.publish("live")
+		s.changed("slideshow", nil)
+		return v, nil
+	}
 	if err == nil {
 		vdesk.ClearSavedWallpapers()
 		go s.prerenderDesktops()
@@ -101,23 +137,51 @@ func (s *Server) slideStep(back bool) (any, error) {
 	return v, err
 }
 
+// onScreen is the wallpaper showing now as a history entry, or nil if it
+// didn't come from the library.
+func onScreen(c *config.Config, dir string) []string {
+	if c.Live.Enabled {
+		return []string{liveKey(c.Live.SceneName())}
+	}
+	if c.LastApplied == nil {
+		return nil
+	}
+	var cur []string
+	for _, p := range c.LastApplied.Images {
+		if !strings.EqualFold(filepath.Dir(p), filepath.Clean(dir)) {
+			return nil
+		}
+		cur = append(cur, filepath.Base(p))
+	}
+	return cur
+}
+
+func albumName(src string) string {
+	switch src {
+	case "", "any":
+		return "the library"
+	case "live":
+		return "Live wallpapers"
+	case "fav":
+		return "Favourite images"
+	case "livefav":
+		return "Live favourites"
+	case "anyfav":
+		return "Favourites"
+	}
+	return "the folder " + src
+}
+
 // slideshowLoop changes the wallpaper when the slideshow is due.
 func (s *Server) slideshowLoop() {
 	for range time.Tick(20 * time.Second) {
-		if s.liveOn() && s.liveScheduleStep() {
-			continue // day and night scenes are in charge
-		}
-		live := s.liveAlbum()
-		if s.liveOn() && !live {
-			continue // the animation is showing; changing the still wallpaper under it is wasted work
-		}
-		if !live {
-			s.checkSchedule()
+		if s.away.Load() {
+			continue
 		}
 		due, _ := s.session(func(sess *app.Session) (any, error) {
 			ss := &sess.Cfg.Slideshow
-			if !ss.Enabled {
-				return false, nil
+			if !ss.Enabled || sess.Cfg.Live.Enabled && !albumLive(ss.Source) {
+				return false, nil // off, or images only while the user has a live wallpaper up
 			}
 			next, err := time.Parse(time.RFC3339, ss.Next)
 			if err != nil {
@@ -176,7 +240,7 @@ func (s *Server) setSlideshow(w http.ResponseWriter, r *http.Request) {
 		IntervalMin *int    `json:"intervalMin"`
 		Order       *string `json:"order"`
 		Mode        *string `json:"mode"`
-		Source      *string `json:"source"` // "" all, "fav", or a folder name
+		Source      *string `json:"source"` // see config.Slideshow
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, nil, err)
@@ -205,8 +269,12 @@ func (s *Server) setSlideshow(w http.ResponseWriter, r *http.Request) {
 		if req.Source != nil {
 			src := strings.TrimSpace(*req.Source)
 			switch {
-			case src == "" || strings.EqualFold(src, "all"):
+			case strings.EqualFold(src, "any") || strings.EqualFold(src, "all"):
+				src = "any"
+			case src == "" || strings.EqualFold(src, "images"):
 				src = ""
+			case strings.EqualFold(src, "anyfav"):
+				src = "anyfav"
 			case strings.EqualFold(src, "fav") || strings.EqualFold(src, "favourites") || strings.EqualFold(src, "favorites"):
 				src = "fav"
 			case strings.EqualFold(src, "live") || strings.EqualFold(src, "live wallpapers"):
@@ -219,9 +287,6 @@ func (s *Server) setSlideshow(w http.ResponseWriter, r *http.Request) {
 					return nil, fmt.Errorf("no album called %q", src)
 				}
 				src = sess.Cfg.Folders[i].Name
-			}
-			if liveSource(src) != liveSource(ss.Source) {
-				ss.History = nil // scene names and image names don't mix
 			}
 			ss.Source = src
 		}
@@ -249,9 +314,6 @@ func (s *Server) slideshowNext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := s.slideStep(req.Back)
-	if err == nil && !s.liveAlbum() {
-		s.session(func(sess *app.Session) (any, error) { return nil, s.liveOff(sess) })
-	}
 	writeJSON(w, v, err)
 }
 

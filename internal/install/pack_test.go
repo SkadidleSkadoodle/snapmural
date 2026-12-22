@@ -10,7 +10,7 @@ import (
 
 func TestPackExtension(t *testing.T) {
 	dir := t.TempDir()
-	exe := filepath.Join(dir, "spanwall-mcp.exe")
+	exe := filepath.Join(dir, "snapmural-mcp.exe")
 	os.WriteFile(exe, []byte("MZ"), 0o755)
 	out, err := PackExtension(dir, exe, "1.2.3")
 	if err != nil {
@@ -32,7 +32,7 @@ func TestPackExtension(t *testing.T) {
 	if m["version"] != "1.2.3" || len(m["tools"].([]any)) < 20 {
 		t.Errorf("manifest %v", m)
 	}
-	if len(zr.File) != 2 {
+	if len(zr.File) != 3 {
 		t.Errorf("%d files", len(zr.File))
 	}
 }

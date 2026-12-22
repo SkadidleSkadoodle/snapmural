@@ -14,14 +14,14 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/imageio"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/preview"
-	"github.com/SkadidleSkadoodle/spanwall/internal/render"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vision"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/imageio"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/preview"
+	"github.com/SkadidleSkadoodle/snapmural/internal/render"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vision"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallpaper"
 )
 
 // ApplyRequest describes a wallpaper to render and (unless DryRun) set.

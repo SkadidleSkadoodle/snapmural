@@ -15,12 +15,12 @@ import (
 
 	"golang.org/x/image/bmp"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/pattern"
-	"github.com/SkadidleSkadoodle/spanwall/internal/render"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vision"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/pattern"
+	"github.com/SkadidleSkadoodle/snapmural/internal/render"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vision"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallpaper"
 )
 
 // PlacementsFor returns placements for the attached monitors, taking any
@@ -28,20 +28,15 @@ import (
 // the layout.
 func (s *Session) PlacementsFor(layout string, override map[string]geometry.Placement) ([]geometry.Placement, error) {
 	l := s.Cfg.Layout(s.LayoutName(layout))
-	out := make([]geometry.Placement, len(s.Monitors))
-	var missing []string
-	for i, m := range s.Monitors {
+	have := map[string]geometry.Placement{}
+	for _, m := range s.Monitors {
 		if p, ok := override[m.ID]; ok {
-			out[i] = geometry.CarryQuad(l.Placements[m.ID], p)
+			have[m.ID] = geometry.CarryQuad(l.Placements[m.ID], p)
 		} else if p, ok := l.Placements[m.ID]; ok {
-			out[i] = p
-		} else {
-			missing = append(missing, m.Name)
+			have[m.ID] = p
 		}
 	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("no position for: %s", strings.Join(missing, ", "))
-	}
+	out, _ := s.placements(have)
 	return out, nil
 }
 

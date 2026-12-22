@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 func TestSuperpaperOffsets(t *testing.T) {

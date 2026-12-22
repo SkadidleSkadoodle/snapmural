@@ -6,7 +6,7 @@
 // Tested on Windows 11 25H2: each desktop's own wallpaper is a single path in
 // HKCU\...\Explorer\VirtualDesktops\Desktops\{guid}\Wallpaper. A desktop with
 // an empty value shows the current (per-monitor) wallpaper; switching to one
-// with a saved path makes Windows replace the wallpaper everywhere. Spanwall
+// with a saved path makes Windows replace the wallpaper everywhere. Snapmural
 // therefore keeps those values empty and applies per-desktop slices itself.
 package vdesk
 
@@ -80,7 +80,7 @@ func List() ([]Desktop, error) {
 }
 
 // ClearSavedWallpapers empties every desktop's own saved wallpaper so
-// Windows never swaps Spanwall's slices out on a desktop switch. Returns how
+// Windows never swaps Snapmural's slices out on a desktop switch. Returns how
 // many values it changed.
 func ClearSavedWallpapers() (int, error) {
 	ds, err := List()

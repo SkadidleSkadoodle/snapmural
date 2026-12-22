@@ -1,4 +1,4 @@
-// Package mcpserver exposes Spanwall to Claude over MCP (stdio). Every tool
+// Package mcpserver exposes Snapmural to Claude over MCP (stdio). Every tool
 // is a thin call to the background app's HTTP API, which it starts on
 // demand.
 package mcpserver
@@ -19,15 +19,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/image/draw"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/client"
-	"github.com/SkadidleSkadoodle/spanwall/internal/imageio"
-	"github.com/SkadidleSkadoodle/spanwall/internal/launch"
+	"github.com/SkadidleSkadoodle/snapmural/internal/client"
+	"github.com/SkadidleSkadoodle/snapmural/internal/imageio"
+	"github.com/SkadidleSkadoodle/snapmural/internal/launch"
 )
 
 // Run serves MCP on stdin/stdout until the client disconnects.
 func Run(ctx context.Context, version string) error {
-	s := mcp.NewServer(&mcp.Implementation{Name: "spanwall", Title: "Spanwall", Version: version}, &mcp.ServerOptions{
-		Instructions: "Spanwall spans one wallpaper across the user's monitors using their physical layout in mm " +
+	s := mcp.NewServer(&mcp.Implementation{Name: "snapmural", Title: "Snapmural", Version: version}, &mcp.ServerOptions{
+		Instructions: "Snapmural spans one wallpaper across the user's monitors using their physical layout in mm " +
 			"(x grows right, y grows down, position = top-left of each monitor's visible area). Moving a monitor UP " +
 			"in the layout moves the image on it DOWN. Always call sw_preview and look at it before sw_set_wallpaper " +
 			"when changing images or layouts. Bare file names refer to the wallpaper folder (see sw_status).",
@@ -41,7 +41,7 @@ func register(s *mcp.Server) {
 		func(in struct{}) (*mcp.CallToolResult, error) { return getJSON("/api/status") })
 	registerLive(s)
 
-	add(s, "sw_start", "Start the Spanwall background app if it isn't running (other tools also do this automatically).",
+	add(s, "sw_start", "Start the Snapmural background app if it isn't running (other tools also do this automatically).",
 		func(in struct{}) (*mcp.CallToolResult, error) {
 			if err := launch.Start(); err != nil {
 				return nil, err
@@ -57,19 +57,19 @@ func register(s *mcp.Server) {
 			return text("stopped"), nil
 		})
 
-	add(s, "sw_project_info", "Where Spanwall's code lives and how to rebuild and reload it.",
+	add(s, "sw_project_info", "Where Snapmural's code lives and how to rebuild and reload it.",
 		func(in struct{}) (*mcp.CallToolResult, error) {
 			exe, _ := os.Executable()
 			bin := filepath.Dir(exe)
 			repo := filepath.Dir(bin)
 			return jsonResult(map[string]any{
 				"repo":      repo,
-				"github":    "SkadidleSkadoodle/spanwall (public)",
+				"github":    "SkadidleSkadoodle/snapmural (public)",
 				"docs":      filepath.Join(repo, "CLAUDE.md"),
 				"build":     filepath.Join(repo, "build.ps1") + "  (stops the background app, builds, packs the extension)",
-				"reload":    "After rebuilding spanwall-mcp.exe, toggle the Spanwall extension off and on in Claude Desktop > Settings > Extensions.",
+				"reload":    "After rebuilding snapmural-mcp.exe, toggle the Snapmural extension off and on in Claude Desktop > Settings > Extensions.",
 				"api":       client.Base,
-				"dataDir":   "%USERPROFILE%\\.spanwall (config.json, cache, spanwall.log)",
+				"dataDir":   "%USERPROFILE%\\.snapmural (config.json, cache, snapmural.log)",
 				"mcpBinary": exe,
 			})
 		})
@@ -163,7 +163,7 @@ func register(s *mcp.Server) {
 		})
 
 	type alignIn struct {
-		Path   string `json:"path" jsonschema:"photo on the user's PC (save chat photos to Documents\\spanwall\\local first)"`
+		Path   string `json:"path" jsonschema:"photo on the user's PC (save chat photos to Documents\\snapmural\\local first)"`
 		Mode   string `json:"mode,omitempty" jsonschema:"auto (default), pattern (dot grid on screen) or wallpaper (a real wallpaper on screen; needs one pattern calibration first)"`
 		Layout string `json:"layout,omitempty" jsonschema:"layout to update; empty means the active layout"`
 		Apply  bool   `json:"apply,omitempty" jsonschema:"save the result into the layout and re-apply the wallpaper; leave false to review first"`
@@ -238,9 +238,9 @@ func register(s *mcp.Server) {
 		IntervalMin int    `json:"intervalMin,omitempty" jsonschema:"minutes between changes (with set or start)"`
 		Order       string `json:"order,omitempty" jsonschema:"shuffle or name (with set or start)"`
 		Mode        string `json:"mode,omitempty" jsonschema:"span, groups or per-display (with set or start)"`
-		Source      string `json:"source,omitempty" jsonschema:"album to shuffle (with set or start): all, fav (favourite images), live (animated scenes), livefav (favourite animated scenes) or a library folder name"`
+		Source      string `json:"source,omitempty" jsonschema:"album to play (with set or start): all (images and live wallpapers), images, live, anyfav (favourites of both kinds), fav (favourite images), livefav (favourite live wallpapers) or a library folder name"`
 	}
-	add(s, "sw_slideshow", "Slideshow from the wallpaper folder: status, next, previous (from history), start, stop, or set interval/order/mode.",
+	add(s, "sw_slideshow", "Slideshow through the library (images and live wallpapers): status, next, previous (from history), start, stop, or set interval/order/mode.",
 		func(in slideIn) (*mcp.CallToolResult, error) {
 			body := map[string]any{}
 			if in.IntervalMin > 0 {
@@ -336,7 +336,7 @@ func register(s *mcp.Server) {
 			return getJSON(fmt.Sprintf("/api/wallhaven/collection?id=%d&page=%d", in.ID, max(1, in.Page)))
 		})
 
-	add(s, "sw_wallhaven_sync", "Download anything new in the user's synced Wallhaven collection (default \"Spanwall\") into the wallpaper folder now. Never deletes.",
+	add(s, "sw_wallhaven_sync", "Download anything new in the user's synced Wallhaven collection (default \"Snapmural\") into the wallpaper folder now. Never deletes.",
 		func(in struct{}) (*mcp.CallToolResult, error) {
 			return postJSON("/api/wallhaven/sync", map[string]any{})
 		})
@@ -375,7 +375,7 @@ func register(s *mcp.Server) {
 		WidthMM       float64           `json:"widthMM,omitempty" jsonschema:"measured visible width in mm"`
 		HeightMM      float64           `json:"heightMM,omitempty" jsonschema:"measured visible height in mm"`
 		Groups        [][]string        `json:"groups,omitempty" jsonschema:"span groups: lists of monitors (number, ID or name) spanned together in groups mode; [[]] clears"`
-		Autostart     *bool             `json:"autostart,omitempty" jsonschema:"start Spanwall at sign-in"`
+		Autostart     *bool             `json:"autostart,omitempty" jsonschema:"start Snapmural at sign-in"`
 		Tray          *bool             `json:"tray,omitempty" jsonschema:"show the tray icon"`
 		Hotkeys       map[string]string `json:"hotkeys,omitempty" jsonschema:"action (next, previous, pause, open, favorite, ban) to combo like ctrl+alt+pgdn; empty string disables"`
 		WallhavenUser string            `json:"wallhavenUser,omitempty" jsonschema:"the user's Wallhaven username (the API key is entered by the user in Settings, never here)"`
@@ -383,13 +383,7 @@ func register(s *mcp.Server) {
 		SmartFrame    *bool             `json:"smartFrame,omitempty" jsonschema:"frame images without saved framing automatically (subject on screens, not bezels)"`
 		Accent        *bool             `json:"accent,omitempty" jsonschema:"set the Windows accent colour from each new wallpaper"`
 		LockScreen    *bool             `json:"lockScreen,omitempty" jsonschema:"put the main monitor's part of each new wallpaper on the lock screen"`
-		Schedule      *struct {
-			Enabled *bool    `json:"enabled,omitempty" jsonschema:"show the Day folder by day and the Night folder at night"`
-			Mode    string   `json:"mode,omitempty" jsonschema:"sun (sunrise and sunset) or theme (follow Windows light/dark mode)"`
-			Lat     *float64 `json:"lat,omitempty" jsonschema:"latitude, for sun"`
-			Lon     *float64 `json:"lon,omitempty" jsonschema:"longitude (east positive), for sun"`
-		} `json:"schedule,omitempty" jsonschema:"day and night wallpapers (from the Day and Night folders)"`
-		Sources *struct {
+		Sources       *struct {
 			Bing       *bool   `json:"bing,omitempty" jsonschema:"Bing image of the day"`
 			APOD       *bool   `json:"apod,omitempty" jsonschema:"NASA Astronomy Picture of the Day"`
 			Wikimedia  *bool   `json:"wikimedia,omitempty" jsonschema:"Wikimedia Commons picture of the day"`
@@ -400,10 +394,10 @@ func register(s *mcp.Server) {
 			MinWidth   *int    `json:"minWidth,omitempty" jsonschema:"only keep images at least this wide (px)"`
 		} `json:"sources,omitempty" jsonschema:"extra wallpaper sources, downloaded into the wallpaper folder"`
 	}
-	add(s, "sw_config", "Read the config, or change: wallpaper folder, a monitor's measured size, span groups, start at sign-in, tray icon, hotkeys, smart framing, accent colour and lock screen sync, the day/night schedule, wallpaper sources. With no arguments it just reads.",
+	add(s, "sw_config", "Read the config, or change: wallpaper folder, a monitor's measured size, span groups, start at sign-in, tray icon, hotkeys, smart framing, accent colour and lock screen sync, wallpaper sources. With no arguments it just reads.",
 		func(in configIn) (*mcp.CallToolResult, error) {
 			if in.WallpaperDir == "" && in.Monitor == "" && in.Groups == nil && in.Autostart == nil && in.Tray == nil && in.Hotkeys == nil && in.WallhavenUser == "" &&
-				in.SmartFrame == nil && in.Accent == nil && in.LockScreen == nil && in.Schedule == nil && in.Sources == nil {
+				in.SmartFrame == nil && in.Accent == nil && in.LockScreen == nil && in.Sources == nil {
 				return getJSON("/api/config")
 			}
 			body := map[string]any{"monitor": in.Monitor, "widthMM": in.WidthMM, "heightMM": in.HeightMM, "clearSize": in.ClearSize}
@@ -411,9 +405,6 @@ func register(s *mcp.Server) {
 				if v != nil {
 					body[k] = *v
 				}
-			}
-			if in.Schedule != nil {
-				body["schedule"] = in.Schedule
 			}
 			if in.Sources != nil {
 				body["sources"] = in.Sources
@@ -442,10 +433,10 @@ func register(s *mcp.Server) {
 	type rateIn struct {
 		Image  string `json:"image,omitempty" jsonschema:"file name or path; empty means the wallpaper on screen"`
 		Rating string `json:"rating,omitempty" jsonschema:"fav (shown more often), ban (never shown by the slideshow; skips it if on screen) or none"`
-		Folder string `json:"folder,omitempty" jsonschema:"a library folder (Day, Night or one the user made) to put the image in or take it out of"`
+		Folder string `json:"folder,omitempty" jsonschema:"a library folder (sw_folders lists them) to put the image in or take it out of"`
 		Remove bool   `json:"remove,omitempty" jsonschema:"with folder: take the image out instead of adding it"`
 	}
-	add(s, "sw_rate", "Favourite or ban a wallpaper, or add it to (or remove it from) a library folder such as Day or Night. An image can be in several folders.",
+	add(s, "sw_rate", "Favourite or ban a wallpaper, or add it to (or remove it from) a library folder. An image can be in several folders.",
 		func(in rateIn) (*mcp.CallToolResult, error) {
 			return postJSON("/api/rate", map[string]any{"image": in.Image, "rating": in.Rating, "folder": in.Folder, "in": !in.Remove})
 		})
@@ -455,7 +446,7 @@ func register(s *mcp.Server) {
 		Name   string `json:"name,omitempty" jsonschema:"the folder"`
 		To     string `json:"to,omitempty" jsonschema:"new name, for rename"`
 	}
-	add(s, "sw_folders", "List, create, rename or delete library folders (Day and Night are built in; deleting a folder keeps its images).",
+	add(s, "sw_folders", "List, create, rename or delete library folders (deleting a folder keeps its wallpapers).",
 		func(in foldersIn) (*mcp.CallToolResult, error) {
 			return postJSON("/api/folders", map[string]any{"action": in.Action, "name": in.Name, "to": in.To})
 		})
@@ -575,7 +566,7 @@ type ToolInfo struct {
 
 // Tools lists the registered tools (for the extension manifest).
 func Tools(ctx context.Context) ([]ToolInfo, error) {
-	s := mcp.NewServer(&mcp.Implementation{Name: "spanwall", Version: "list"}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "snapmural", Version: "list"}, nil)
 	register(s)
 	ct, st := mcp.NewInMemoryTransports()
 	if _, err := s.Connect(ctx, st, nil); err != nil {

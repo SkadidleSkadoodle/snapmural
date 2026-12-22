@@ -18,23 +18,24 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/launch"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/tray"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vdesk"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallhaven"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
-	"github.com/SkadidleSkadoodle/spanwall/internal/web"
-	"github.com/SkadidleSkadoodle/spanwall/internal/win"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/launch"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/tray"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vdesk"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallhaven"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallpaper"
+	"github.com/SkadidleSkadoodle/snapmural/internal/web"
+	"github.com/SkadidleSkadoodle/snapmural/internal/win"
 )
 
 // Addr is where the background app listens. Localhost only.
-const Addr = "127.0.0.1:47920"
+var Addr = paths.Addr()
 
 // Server owns the COM thread and the HTTP API.
 type Server struct {
@@ -58,7 +59,16 @@ type Server struct {
 	dw      *wallpaper.DesktopWallpaper // COM thread only
 	fixMu   sync.Mutex                  // one Explorer fix at a time
 	live    liveState                   // animated wallpaper host
+	use     usageMeter                  // what Snapmural takes of the PC
 	lastFix time.Time                   // last automatic Explorer restart
+
+	update updateState
+
+	trial    *trialState // the new-user test this app is running
+	away     atomic.Bool // stepped back for a new-user test
+	again    atomic.Bool // a test instance should be started over
+	stopping atomic.Bool
+	picking  atomic.Bool // the folder dialog is open
 }
 
 // Run serves until shutdown. It returns an error if another instance is
@@ -66,24 +76,30 @@ type Server struct {
 func Run() error {
 	ln, err := net.Listen("tcp", Addr)
 	if err != nil {
-		return fmt.Errorf("another Spanwall is probably running (%v)", err)
+		return fmt.Errorf("another Snapmural is probably running (%v)", err)
 	}
 	logPath, _ := paths.LogPath()
-	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		lf = os.Stderr
+	out := io.Writer(os.Stderr)
+	if lf, err := openLog(logPath, 2<<20); err == nil {
+		out = io.MultiWriter(lf, os.Stderr)
 	}
 	s := &Server{
 		work:    make(chan func(*wallpaper.DesktopWallpaper)),
-		log:     log.New(io.MultiWriter(lf, os.Stderr), "", log.LstdFlags),
+		log:     log.New(out, "", log.LstdFlags),
 		started: time.Now(),
 		events:  newBroker(),
-		thumbs:  newThumbCache(6),
+		thumbs:  newThumbCache(),
 	}
 	ready := make(chan error)
 	go s.comThread(ready)
 	if err := <-ready; err != nil {
 		return err
+	}
+	if paths.Trial() {
+		go s.watchParent()
+	} else {
+		s.recoverTrial()
+		launch.CarryOver(s.log.Printf)
 	}
 	if n, err := vdesk.ClearSavedWallpapers(); err == nil && n > 0 {
 		s.log.Printf("cleared %d per-desktop saved wallpapers", n)
@@ -94,14 +110,18 @@ func Run() error {
 	loadWallhavenKey()
 	go s.wallhavenSyncLoop()
 	go s.sourcesLoop()
+	go s.updateLoop()
 	s.startTray()
 	go s.liveSync()
 	go s.liveWatch()
 
 	s.http = &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
-	s.log.Printf("spanwall %s serving on http://%s (pid %d)", app.Version, Addr, os.Getpid())
+	s.log.Printf("snapmural %s serving on http://%s (pid %d)", app.Version, Addr, os.Getpid())
 	err = s.http.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
+		if s.again.Load() {
+			return ErrTrialAgain
+		}
 		return nil
 	}
 	return err
@@ -195,6 +215,7 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", web.Handler())
 	mux.HandleFunc("GET /api/status", s.status)
+	mux.HandleFunc("GET /api/usage", s.usage)
 	mux.HandleFunc("GET /api/events", s.events.serve)
 	mux.HandleFunc("GET /api/displays", s.displays)
 	mux.HandleFunc("GET /api/layout", s.getLayout)
@@ -230,6 +251,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/sources/sync", s.sourcesSyncNow)
 	mux.HandleFunc("POST /api/rate", s.rate)
 	mux.HandleFunc("POST /api/folders", s.folders)
+	mux.HandleFunc("POST /api/starter", s.starter)
 	mux.HandleFunc("POST /api/remove", s.removeWallpaper)
 	mux.HandleFunc("POST /api/profiles", s.forgetProfile)
 	mux.HandleFunc("GET /api/desktops", s.getDesktops)
@@ -238,6 +260,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/config", s.setConfig)
 	mux.HandleFunc("POST /api/shutdown", s.shutdown)
 	s.liveRoutes(mux)
+	s.trialRoutes(mux)
+	s.updateRoutes(mux)
+	s.shareRoutes(mux)
+	mux.HandleFunc("POST /api/pick-folder", s.pickFolder)
 	return s.guard(mux)
 }
 
@@ -245,14 +271,32 @@ func (s *Server) routes() http.Handler {
 // could otherwise call localhost) and logs API calls.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); o != "" && o != "http://"+Addr && o != "http://localhost:47920" {
+		// A web page can point its own name at 127.0.0.1 and then read our
+		// answers as its own; its requests still carry that name.
+		if r.Host != Addr && r.Host != fmt.Sprintf("localhost:%d", paths.Port()) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		// An imported scene runs in a page without an origin of its own and
+		// may only read its own files (see share_windows.go).
+		boxed := r.Header.Get("Origin") == "null" && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, boxPrefix)
+		if o := r.Header.Get("Origin"); !boxed && o != "" && o != "http://"+Addr && o != fmt.Sprintf("http://localhost:%d", paths.Port()) {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, boxPrefix) {
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN") // other sites can't show Snapmural inside themselves
+		}
+		if s.refuseWhileAway(r) {
+			writeJSON(w, nil, errors.New("a new-user test is running; end it first"))
 			return
 		}
 		start := time.Now()
 		next.ServeHTTP(w, r)
-		if len(r.URL.Path) > 4 && r.URL.Path[:5] == "/api/" && r.URL.Path != "/api/events" && r.URL.Path != "/api/thumb" {
-			s.log.Printf("%s %s %v", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
+		// What was changed, and anything slow. Reading happens all the time and says nothing.
+		took, quiet := time.Since(start), r.Method == http.MethodGet || r.URL.Path == "/api/live/report" || r.URL.Path == "/api/live/thumb"
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/events" && (!quiet || took > time.Second) {
+			s.log.Printf("%s %s %v", r.Method, r.URL.Path, took.Round(time.Millisecond))
 		}
 	})
 }
@@ -289,6 +333,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		hasProposal := s.proposal != nil
 		s.mu.Unlock()
 		return map[string]any{
+			"app":             "snapmural",
 			"version":         app.Version,
 			"pid":             os.Getpid(),
 			"uptime":          time.Since(s.started).Round(time.Second).String(),
@@ -318,9 +363,13 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			"wallhavenSync": map[string]any{"enabled": sess.Cfg.WallhavenSync.Enabled, "collection": syncLabel(sess.Cfg),
 				"lastRun": sess.Cfg.WallhavenSync.LastRun, "lastResult": sess.Cfg.WallhavenSync.LastResult},
 			"live":       map[string]any{"enabled": sess.Cfg.Live.Enabled, "scene": sess.Cfg.Live.SceneName(), "running": s.liveRunning()},
+			"trial":      s.trialInfo(),
+			"setup":      sess.Cfg.NeedsSetup(),
+			"update":     s.updateInfo(!sess.Cfg.NoUpdateCheck),
+			"webview":    haveWebView(),
 			"smartFrame": sess.Cfg.SmartFrameOn(),
 			"sync":       map[string]any{"accent": sess.Cfg.Sync.Accent, "lockScreen": sess.Cfg.Sync.LockScreen, "last": app.LookResult()},
-			"schedule":   scheduleInfo(sess.Cfg),
+			"starter":    sess.Cfg.Starter != nil && !sess.Cfg.Starter.Hidden,
 			"profiles":   profilesInfo(sess),
 			"sources": map[string]any{"bing": sess.Cfg.Sources.Bing, "apod": sess.Cfg.Sources.APOD, "wikimedia": sess.Cfg.Sources.Wikimedia,
 				"reddit": sess.Cfg.Sources.Reddit, "subreddits": strings.Join(subreddits(sess.Cfg), ","), "unsplash": sess.Cfg.Sources.Unsplash,
@@ -351,11 +400,13 @@ func (s *Server) displays(w http.ResponseWriter, r *http.Request) {
 			PPI    float64 `json:"ppi"`
 			WinX   int     `json:"windowsX"`
 			WinY   int     `json:"windowsY"`
+			DeskX  float64 `json:"deskX"` // mm, placed from Windows' arrangement
+			DeskY  float64 `json:"deskY"`
 		}
-		ds := sess.Geometry()
+		ds, ps := sess.Geometry(), sess.WindowsLayout()
 		var out []row
 		for i, m := range sess.Monitors {
-			out = append(out, row{i + 1, m.ID, m.Name, m.ResW, m.ResH, ds[i].WidthMM, ds[i].HeightMM, ds[i].PPI(), m.DesktopX, m.DesktopY})
+			out = append(out, row{i + 1, m.ID, m.Name, m.ResW, m.ResH, ds[i].WidthMM, ds[i].HeightMM, ds[i].PPI(), m.DesktopX, m.DesktopY, ps[i].XMM, ps[i].YMM})
 		}
 		return out, nil
 	})
@@ -463,7 +514,7 @@ func (s *Server) wallpapers(w http.ResponseWriter, r *http.Request) {
 		for i, im := range imgs {
 			out[i] = row{im, sess.Cfg.Ratings[strings.ToLower(im.Name)], sess.Cfg.FoldersOf(im.Name)}
 		}
-		return map[string]any{"dir": dir, "images": out, "folders": foldersInfo(sess.Cfg, imgs)}, nil
+		return map[string]any{"dir": dir, "images": out, "folders": foldersInfo(sess.Cfg, imgs), "starter": starterImages(sess.Cfg)}, nil
 	})
 	writeJSON(w, v, err)
 }
@@ -496,13 +547,7 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		SmartFrame        *bool   `json:"smartFrame"`
 		Accent            *bool   `json:"accent"`
 		LockScreen        *bool   `json:"lockScreen"`
-		Schedule          *struct {
-			Enabled *bool    `json:"enabled"`
-			Mode    string   `json:"mode"`
-			Lat     *float64 `json:"lat"`
-			Lon     *float64 `json:"lon"`
-		} `json:"schedule"`
-		Sources *struct {
+		Sources           *struct {
 			Bing       *bool   `json:"bing"`
 			APOD       *bool   `json:"apod"`
 			Wikimedia  *bool   `json:"wikimedia"`
@@ -514,12 +559,15 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		} `json:"sources"`
 		NASAKey     *string `json:"nasaKey"`
 		UnsplashKey *string `json:"unsplashKey"`
+		SetupDone   *bool   `json:"setupDone"`
+		UpdateCheck *bool   `json:"updateCheck"`
+		// LivePause: when the animated wallpaper holds still.
+		LivePause *config.LivePause `json:"livePause"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
-	switchSchedule := false
 	v, err := s.session(func(sess *app.Session) (any, error) {
 		if req.WallpaperDir != nil {
 			if st, err := os.Stat(*req.WallpaperDir); err != nil || !st.IsDir() {
@@ -585,6 +633,18 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 				return nil, err
 			}
 		}
+		if req.SetupDone != nil {
+			sess.Cfg.SetupDone = *req.SetupDone
+		}
+		if req.UpdateCheck != nil {
+			sess.Cfg.NoUpdateCheck = !*req.UpdateCheck
+		}
+		if p := req.LivePause; p != nil {
+			if err := cleanPause(p); err != nil {
+				return nil, err
+			}
+			sess.Cfg.Live.Pause = *p
+		}
 		if req.SmartFrame != nil {
 			sess.Cfg.SmartFrame = req.SmartFrame
 		}
@@ -593,34 +653,6 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.LockScreen != nil {
 			sess.Cfg.Sync.LockScreen = *req.LockScreen
-		}
-		if sc := req.Schedule; sc != nil {
-			c := &sess.Cfg.Schedule
-			if sc.Lat != nil && sc.Lon != nil {
-				if *sc.Lat < -90 || *sc.Lat > 90 || *sc.Lon < -180 || *sc.Lon > 180 {
-					return nil, fmt.Errorf("latitude is -90 to 90 and longitude -180 to 180")
-				}
-				c.Lat, c.Lon = *sc.Lat, *sc.Lon
-			}
-			switch sc.Mode {
-			case "":
-			case "theme":
-				c.Mode = "theme"
-			case "sun":
-				if c.Lat == 0 && c.Lon == 0 {
-					return nil, fmt.Errorf("sunrise and sunset need your latitude and longitude")
-				}
-				c.Mode = "sun"
-			default:
-				return nil, fmt.Errorf("schedule mode is sun or theme")
-			}
-			if sc.Enabled != nil {
-				if *sc.Enabled && !c.Enabled {
-					switchSchedule = true
-				}
-				c.Enabled = *sc.Enabled
-			}
-			c.Current = period(sess.Cfg, time.Now())
 		}
 		if so := req.Sources; so != nil {
 			c := &sess.Cfg.Sources
@@ -676,6 +708,9 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 		return sess.Cfg, sess.Save()
 	})
 	s.changed("config", err)
+	if err == nil && req.LivePause != nil {
+		s.liveSendJSON("rules", *req.LivePause)
+	}
 	if err == nil && (req.Tray != nil || req.Hotkeys != nil) {
 		s.restartTray()
 	}
@@ -684,9 +719,6 @@ func (s *Server) setConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil && req.Sources != nil {
 		go s.syncSources()
-	}
-	if err == nil && switchSchedule {
-		go s.slideStep(false) // show the Day or Night folder right away
 	}
 	writeJSON(w, v, err)
 }
@@ -710,7 +742,9 @@ func wallpaperDir(c *config.Config) string {
 	if c.WallpaperDir != "" {
 		return c.WallpaperDir
 	}
-	return app.DefaultWallpaperDir()
+	dir := app.DefaultWallpaperDir()
+	os.MkdirAll(dir, 0o755) // a new user has no such folder yet, and downloads need it
+	return dir
 }
 
 // resolveImages turns bare file names into paths in the wallpaper folder and
@@ -750,7 +784,7 @@ func extensionPath() string {
 	if err != nil {
 		return ""
 	}
-	p := filepath.Join(filepath.Dir(exe), "Spanwall.mcpb")
+	p := filepath.Join(filepath.Dir(exe), "Snapmural.mcpb")
 	if _, err := os.Stat(p); err != nil {
 		return ""
 	}

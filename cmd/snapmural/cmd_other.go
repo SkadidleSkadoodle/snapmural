@@ -14,6 +14,7 @@ func cmdServe([]string) error    { return errWindowsOnly }
 func cmdLiveHost([]string) error { return errWindowsOnly }
 func cmdStart([]string) error    { return errWindowsOnly }
 func cmdStop([]string) error     { return errWindowsOnly }
+func cmdTryNew([]string) error   { return errWindowsOnly }
 
 func doubleClicked() bool         { return false }
 func cmdInstall([]string) error   { return errWindowsOnly }

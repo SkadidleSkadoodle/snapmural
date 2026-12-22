@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,13 +14,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/display"
-	"github.com/SkadidleSkadoodle/spanwall/internal/install"
-	"github.com/SkadidleSkadoodle/spanwall/internal/launch"
-	"github.com/SkadidleSkadoodle/spanwall/internal/live"
-	"github.com/SkadidleSkadoodle/spanwall/internal/server"
-	"github.com/SkadidleSkadoodle/spanwall/internal/win"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/display"
+	"github.com/SkadidleSkadoodle/snapmural/internal/install"
+	"github.com/SkadidleSkadoodle/snapmural/internal/launch"
+	"github.com/SkadidleSkadoodle/snapmural/internal/live"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/server"
+	"github.com/SkadidleSkadoodle/snapmural/internal/win"
 )
 
 // withSession opens COM and a session for one command.
@@ -69,7 +71,7 @@ func cmdDisplays(args []string) error {
 	}
 	if seen, total := len(app.AttachedSorted(ms)), win.MonitorCount(); seen < total {
 		fmt.Fprintf(os.Stderr, "\nwarning: Explorer only sees %d of the %d monitors Windows shows (its monitor list is stale).\n"+
-			"Pick \"Fix monitors\" in Spanwall's tray menu, or restart Windows Explorer.\n", seen, total)
+			"Pick \"Fix monitors\" in Snapmural's tray menu, or restart Windows Explorer.\n", seen, total)
 	}
 	return nil
 }
@@ -121,7 +123,7 @@ func cmdLayout(args []string) error {
 	from := fs.String("from", "", "source layout (copy, rename)")
 	fs.Parse(args) // flags may come before the subcommand...
 	if fs.NArg() == 0 {
-		return fmt.Errorf("usage: spanwall layout [--layout name] show|set|move|import-superpaper|activate|copy|rename|delete ...")
+		return fmt.Errorf("usage: snapmural layout [--layout name] show|set|move|import-superpaper|activate|copy|rename|delete ...")
 	}
 	sub := fs.Arg(0)
 	fs.Parse(fs.Args()[1:]) // ...or right after it
@@ -142,7 +144,7 @@ func cmdLayout(args []string) error {
 			return nil
 		case "set", "move":
 			if len(rest) != 3 {
-				return fmt.Errorf("usage: spanwall layout %s <monitor> <x mm> <y mm>", sub)
+				return fmt.Errorf("usage: snapmural layout %s <monitor> <x mm> <y mm>", sub)
 			}
 			x, err1 := strconv.ParseFloat(rest[1], 64)
 			y, err2 := strconv.ParseFloat(rest[2], 64)
@@ -164,7 +166,7 @@ func cmdLayout(args []string) error {
 			return nil
 		case "activate", "copy", "rename", "delete":
 			if len(rest) != 1 {
-				return fmt.Errorf("usage: spanwall layout %s <name> [--from layout]", sub)
+				return fmt.Errorf("usage: snapmural layout %s <name> [--from layout]", sub)
 			}
 			info, err := s.LayoutAction(sub, rest[0], *from)
 			if err != nil {
@@ -185,7 +187,7 @@ func cmdApply(args []string) error {
 	noTrim := fs.Bool("no-trim", false, "keep black letterbox bars")
 	fs.Parse(args)
 	if fs.NArg() == 0 {
-		return fmt.Errorf("usage: spanwall apply [--mode span|per-display] [--dry-run] [--no-trim] <image> [more images]")
+		return fmt.Errorf("usage: snapmural apply [--mode span|per-display] [--dry-run] [--no-trim] <image> [more images]")
 	}
 	var images []string
 	for _, p := range fs.Args() {
@@ -212,7 +214,32 @@ func cmdApply(args []string) error {
 	})
 }
 
-func cmdServe([]string) error { return server.Run() }
+func cmdServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	port := fs.String("port", "", "port to listen on")
+	home := fs.String("home", "", "data folder")
+	fs.Parse(args)
+	if *home != "" {
+		os.Setenv("SNAPMURAL_HOME", *home)
+	}
+	if *port != "" { // also passed on to the live host
+		os.Setenv("SNAPMURAL_PORT", *port)
+		server.Addr = paths.Addr()
+	}
+	err := server.Run()
+	if errors.Is(err, server.ErrTrialAgain) {
+		os.Exit(server.TrialAgainCode)
+	}
+	return err
+}
+
+// cmdTryNew starts a new-user test: a throwaway Snapmural with nothing set up.
+func cmdTryNew(args []string) error {
+	fs := flag.NewFlagSet("try-new", flag.ExitOnError)
+	n := fs.Int("monitors", 0, "pretend there are only this many monitors")
+	fs.Parse(args)
+	return apiCall("/api/trial", map[string]any{"action": "start", "monitors": *n})
+}
 
 // cmdLiveHost runs the animated wallpaper window (started by the background
 // app, not meant to be run by hand).
@@ -229,7 +256,7 @@ func cmdStart([]string) error {
 	if err := launch.Start(); err != nil {
 		return err
 	}
-	fmt.Println("Spanwall background app is running at http://" + server.Addr)
+	fmt.Println("Snapmural background app is running at http://" + server.Addr)
 	return nil
 }
 
@@ -237,7 +264,7 @@ func cmdStop([]string) error {
 	if err := launch.Stop(); err != nil {
 		return err
 	}
-	fmt.Println("Spanwall background app stopped.")
+	fmt.Println("Snapmural background app stopped.")
 	return nil
 }
 
@@ -245,11 +272,11 @@ func doubleClicked() bool { return install.LaunchedFromExplorer() }
 
 func cmdInstall(args []string) error {
 	pause := install.LaunchedFromExplorer()
-	fmt.Printf("Installing Spanwall %s for this user\n", version)
-	err := install.Install(strings.TrimSuffix(version, "-dev"), func(s string) { fmt.Println("  " + s) })
+	fmt.Printf("Installing Snapmural %s for this user\n", version)
+	err := install.Install(strings.TrimSuffix(version, "-dev"), install.Options{}, func(s string) { fmt.Println("  " + s) })
 	if err == nil {
-		fmt.Println("\nDone. Finish setup in the browser page that just opened.")
-		fmt.Println("To use Spanwall from Claude, open " + install.Dir() + "\\Spanwall.mcpb (Claude Desktop installs it).")
+		fmt.Println("\nDone. Finish setup in the window that just opened.")
+		fmt.Println("To use Snapmural from Claude, open " + install.Dir() + "\\Snapmural.mcpb (Claude Desktop installs it).")
 	}
 	if pause {
 		if err != nil {
@@ -263,7 +290,7 @@ func cmdInstall(args []string) error {
 
 func cmdUninstall(args []string) error {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
-	purge := fs.Bool("purge", false, "also delete settings in %USERPROFILE%\\.spanwall")
+	purge := fs.Bool("purge", false, "also delete settings in %USERPROFILE%\\.snapmural")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

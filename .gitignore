@@ -15,3 +15,7 @@ CLAUDE.local.md
 # editors
 .vscode/
 .idea/
+# made by tools/release
+*.syso
+/dist/
+/cmd/snapmural-setup/payload/*.gz

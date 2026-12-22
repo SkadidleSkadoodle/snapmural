@@ -1,4 +1,4 @@
-// Plays an ASCII clip converted by Spanwall (sw_live_convert or the editor):
+// Plays an ASCII clip converted by Snapmural (sw_live_convert or the editor):
 // scenes made from a GIF, video or picture are one line that calls this.
 export default function player(file, opts = {}) {
   return {

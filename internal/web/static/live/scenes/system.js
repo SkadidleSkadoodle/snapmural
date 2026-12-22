@@ -1,5 +1,5 @@
 // CPU and memory as ASCII gauges and history graphs on your main monitor,
-// from Spanwall's own numbers (polled every few seconds). Between updates
+// from Snapmural's own numbers (polled every few seconds). Between updates
 // nothing is redrawn.
 const BARS = " ▁▂▃▄▅▆▇█";
 

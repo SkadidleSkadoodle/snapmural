@@ -10,7 +10,7 @@ import (
 
 func TestToolsRegister(t *testing.T) {
 	ctx := context.Background()
-	s := mcp.NewServer(&mcp.Implementation{Name: "spanwall", Version: "test"}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "snapmural", Version: "test"}, nil)
 	register(s)
 	ct, st := mcp.NewInMemoryTransports()
 	if _, err := s.Connect(ctx, st, nil); err != nil {

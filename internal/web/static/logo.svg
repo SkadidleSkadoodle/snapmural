@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Snapmural">
+  <!-- the same drawing as internal/tray/icon.go: three screens, one gradient -->
+  <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#5a50dc"/><stop offset="1" stop-color="#faaa32"/></linearGradient></defs>
+  <g fill="url(#g)" stroke="#ebeef5" stroke-width=".9">
+    <rect x="1.15" y="18.15" width="6.5" height="9.7" rx="1.4"/>
+    <rect x="8.55" y="16.55" width="22.3" height="12.5" rx="1.4"/>
+    <rect x="8.55" y="2.55" width="22.3" height="12.1" rx="1.4"/>
+  </g>
+</svg>

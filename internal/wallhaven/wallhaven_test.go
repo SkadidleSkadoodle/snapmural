@@ -78,7 +78,7 @@ func TestSyncDownloadsOnlyMissing(t *testing.T) {
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/collections":
-			w.Write([]byte(`{"data":[{"id":5,"label":"Default","count":0},{"id":9,"label":"Spanwall","count":2}]}`))
+			w.Write([]byte(`{"data":[{"id":5,"label":"Default","count":0},{"id":9,"label":"Snapmural","count":2}]}`))
 		case r.URL.Path == "/collections/me/9":
 			w.Write([]byte(`{"data":[{"id":"aaa111","path":"https://w.wallhaven.cc/full/aa/wallhaven-aaa111.png"},{"id":"bbb222","path":"https://w.wallhaven.cc/full/bb/wallhaven-bbb222.jpg"}],"meta":{"last_page":1}}`))
 		default:
@@ -90,7 +90,7 @@ func TestSyncDownloadsOnlyMissing(t *testing.T) {
 	defer func() { Key = "" }()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "wallhaven-aaa111.png"), []byte("x"), 0o644)
-	res, err := SyncCollection(context.Background(), "me", "spanwall", dir, nil)
+	res, err := SyncCollection(context.Background(), "me", "snapmural", dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

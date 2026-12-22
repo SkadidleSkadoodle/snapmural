@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // A warp equal to the rectangular crop must give the same picture as Slices.
@@ -24,7 +24,7 @@ func TestWarpMatchesAffineForRectangle(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &Warp{1, 0, 400, 0, 1, 200, 0, 0, 1}
-	got, err := SlicesWarp(src, ds, crops, []Mapper{nil, w})
+	got, err := SlicesFramed(src, ds, crops, []Mapper{nil, w}, Frame{})
 	if err != nil {
 		t.Fatal(err)
 	}

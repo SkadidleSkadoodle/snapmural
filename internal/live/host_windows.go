@@ -15,12 +15,14 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/win"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/win"
 	"github.com/jchv/go-webview2/pkg/edge"
 	"golang.org/x/sys/windows"
 )
 
-// The host is a separate process (spanwall live-host) so that the browser
+// The host is a separate process (snapmural live-host) so that the browser
 // engine can never take the background app down with it, and so that turning
 // the animation off frees everything. It puts one window behind the desktop
 // icons, shows the /live page in it, and pauses it whenever nobody can see it.
@@ -113,6 +115,8 @@ type host struct {
 	lastCovered                        string
 	allCovered                         bool
 	cmds                               chan string
+	rules                              config.LivePause
+	paused                             string // why the page holds still
 }
 
 // RunHost runs the wallpaper window until told to quit, stdin closes, or the
@@ -131,6 +135,7 @@ func RunHost(url string) int {
 		"--disable-features=CalculateNativeWinOcclusion,msSmartScreenProtection,Translate,OptimizationHints",
 		"--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
 		"--disable-extensions", "--no-first-run", "--disable-sync", "--disable-background-networking", "--renderer-process-limit=1",
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp", // imported scenes stay offline
 	}, " "))
 
 	h := &host{url: url, cmds: make(chan string, 16), visible: true}
@@ -142,12 +147,18 @@ func RunHost(url string) int {
 		log.Print(err)
 		return 3
 	}
-	dataDir := filepath.Join(os.Getenv("USERPROFILE"), ".spanwall", "webview")
+	root, err := paths.Root()
+	if err != nil {
+		log.Print(err)
+		return 1
+	}
+	dataDir := filepath.Join(root, "webview")
 	h.view = edge.NewChromium()
 	h.view.DataPath = dataDir
 	h.view.MessageCallback = func(m string) {
 		if m == "ready" && !h.shown {
 			h.shown = true
+			h.eval(fmt.Sprintf("snapmural.pause(%v)", h.paused != ""))
 			pShowWindow.Call(h.wnd, swShowNoActivate)
 			h.fixZ()
 			// WebView2 doesn't notice its parent being shown: tell it, or the
@@ -252,7 +263,7 @@ func (h *host) createWindows() error {
 		MenuName, ClassName        *uint16
 		IconSm                     uintptr
 	}
-	for _, name := range []string{"SpanwallLive", "SpanwallLiveMsg"} {
+	for _, name := range []string{"SnapmuralLive", "SnapmuralLiveMsg"} {
 		cn, _ := windows.UTF16PtrFromString(name)
 		wc := wndClass{WndProc: proc, ClassName: cn, Bg: black}
 		wc.Size = uint32(unsafe.Sizeof(wc))
@@ -263,7 +274,7 @@ func (h *host) createWindows() error {
 	if h.raised {
 		ex |= wsExLayered
 	}
-	w, _, e := pCreateWindowExW.Call(ex, str("SpanwallLive"), str("Spanwall live wallpaper"), wsChild|wsClipSiblings|wsClipChildren,
+	w, _, e := pCreateWindowExW.Call(ex, str("SnapmuralLive"), str("Snapmural live wallpaper"), wsChild|wsClipSiblings|wsClipChildren,
 		0, 0, uintptr(h.area.w()), uintptr(h.area.h()), h.parent, 0, 0, 0)
 	if w == 0 {
 		return fmt.Errorf("creating the wallpaper window: %v", e)
@@ -274,7 +285,7 @@ func (h *host) createWindows() error {
 	}
 	h.fixZ()
 	// A hidden top-level window gets the power and session notifications.
-	m, _, e := pCreateWindowExW.Call(wsExToolWindow, str("SpanwallLiveMsg"), 0, wsPopup, 0, 0, 0, 0, 0, 0, 0, 0)
+	m, _, e := pCreateWindowExW.Call(wsExToolWindow, str("SnapmuralLiveMsg"), 0, wsPopup, 0, 0, 0, 0, 0, 0, 0, 0)
 	if m == 0 {
 		return fmt.Errorf("creating the message window: %v", e)
 	}
@@ -285,10 +296,25 @@ func (h *host) createWindows() error {
 	return nil
 }
 
+// above is the window ours belongs right under: the icons, or for a test host
+// (ignoreCover) the user's own wallpaper, which it must never cover.
+func (h *host) above() uintptr {
+	if ignoreCover && h.raised {
+		for w := uintptr(0); ; {
+			if w, _, _ = pFindWindowExW.Call(h.parent, w, str("SnapmuralLive"), 0); w == 0 {
+				break
+			} else if w != h.wnd {
+				return w
+			}
+		}
+	}
+	return h.after
+}
+
 // fixZ keeps the window right under the icons and the shell's own wallpaper
 // window at the bottom.
 func (h *host) fixZ() {
-	pSetWindowPos.Call(h.wnd, h.after, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	pSetWindowPos.Call(h.wnd, h.above(), 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 	if h.raised {
 		if wk, _, _ := pFindWindowExW.Call(h.parent, 0, str("WorkerW"), 0); wk != 0 {
 			if last, _, _ := pGetWindow.Call(h.wnd, gwHwndNext); last != wk {
@@ -341,13 +367,21 @@ func (h *host) commands() {
 	for {
 		select {
 		case c := <-h.cmds:
+			if arg, ok := strings.CutPrefix(c, "rules "); ok {
+				var r config.LivePause
+				if json.Unmarshal([]byte(arg), &r) == nil {
+					h.rules = r
+					h.updatePaused()
+				}
+				continue
+			}
 			if cmd, arg, ok := strings.Cut(c, " "); ok && (cmd == "frame" || cmd == "params") && json.Valid([]byte(arg)) {
-				h.eval("spanwall.set" + map[string]string{"frame": "Frame", "params": "Params"}[cmd] + "(" + arg + ")")
+				h.eval("snapmural.set" + map[string]string{"frame": "Frame", "params": "Params"}[cmd] + "(" + arg + ")")
 				continue
 			}
 			switch c {
 			case "reload":
-				h.eval("spanwall.reload()")
+				h.eval("snapmural.reload()")
 			case "hide":
 				h.hiddenByServer = true
 				h.updateVisible()
@@ -391,10 +425,10 @@ func (h *host) tick() {
 		h.area = a
 		pSetWindowPos.Call(h.wnd, 0, 0, 0, uintptr(a.w()), uintptr(a.h()), swpNoMove|swpNoActivate|0x4 /* NOZORDER */)
 		h.view.Resize()
-		h.eval("spanwall.reload()")
+		h.eval("snapmural.reload()")
 	}
 	if h.shown {
-		if prev, _, _ := pGetWindow.Call(h.wnd, gwHwndPrev); h.raised && prev != h.after {
+		if prev, _, _ := pGetWindow.Call(h.wnd, gwHwndPrev); h.raised && prev != h.above() {
 			h.fixZ()
 		}
 	}
@@ -403,10 +437,52 @@ func (h *host) tick() {
 	if s := string(b); s != h.lastCovered {
 		h.lastCovered = s
 		log.Printf("covered: %d of %d monitors %s by %q", len(covered), len(mons), s, why)
-		h.eval("spanwall.covered(" + s + ")")
+		h.eval("snapmural.covered(" + s + ")")
 	}
 	h.allCovered = len(covered) == len(mons) && len(mons) > 0
+	h.updatePaused()
 	h.updateVisible()
+}
+
+// updatePaused freezes the page (its last frame stays up) or lets it go on,
+// by the user's pause rules.
+func (h *host) updatePaused() {
+	why := pauseReason(h.rules, win.PowerStatus(), win.FrontApp, win.RunningApps)
+	if why == h.paused {
+		return
+	}
+	h.paused = why
+	log.Printf("paused: %s", why) // the server reads this line
+	h.eval(fmt.Sprintf("window.snapmural && snapmural.pause(%v)", why != ""))
+}
+
+func pauseReason(r config.LivePause, p win.Power, front func() string, running func() map[string]bool) string {
+	if r.Battery && p.OnBattery {
+		return "on battery"
+	}
+	if !r.NoSaver && p.Saver {
+		return "battery saver is on"
+	}
+	var procs map[string]bool
+	inFront := ""
+	for _, a := range r.Apps {
+		if a.When == "running" {
+			if procs == nil {
+				procs = running()
+			}
+			if procs[a.Exe] {
+				return a.Exe + " is running"
+			}
+			continue
+		}
+		if inFront == "" {
+			inFront = front()
+		}
+		if inFront != "" && inFront == a.Exe {
+			return a.Exe + " is in front"
+		}
+	}
+	return ""
 }
 
 func (h *host) updateVisible() {
@@ -428,9 +504,9 @@ func (h *host) updateVisible() {
 
 // ---- coverage ---------------------------------------------------------------------
 
-// ignoreCover (SPANWALL_LIVE_IGNORE_COVER=1) keeps drawing under windows,
+// ignoreCover (SNAPMURAL_LIVE_IGNORE_COVER=1) keeps drawing under windows,
 // for measuring the cost of a scene.
-var ignoreCover = os.Getenv("SPANWALL_LIVE_IGNORE_COVER") != ""
+var ignoreCover = os.Getenv("SNAPMURAL_LIVE_IGNORE_COVER") != ""
 
 var browserClasses = map[string]bool{"Chrome_WidgetWin_1": true, "Chrome_WidgetWin_0": true, "MozillaWindowClass": true, "ApplicationFrameWindow": true}
 
@@ -440,7 +516,7 @@ func foreground() uintptr { w, _, _ := pGetForegroundWindow.Call(); return w }
 
 var shellClasses = map[string]bool{"Progman": true, "WorkerW": true, "Shell_TrayWnd": true, "Shell_SecondaryTrayWnd": true,
 	"Windows.UI.Core.CoreWindow": true, "XamlExplorerHostIslandWindow": true, "TopLevelWindowForOverflowXamlIsland": true,
-	"SpanwallLive": true, "SpanwallLiveMsg": true, "NotifyIconOverflowWindow": true}
+	"SnapmuralLive": true, "SnapmuralLiveMsg": true, "NotifyIconOverflowWindow": true}
 
 // coverage returns the monitors and those almost entirely hidden by a window
 // (a maximised app, a full-screen video, or every monitor during a full-screen

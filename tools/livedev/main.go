@@ -17,9 +17,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/live"
-	"github.com/SkadidleSkadoodle/spanwall/internal/web"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/live"
+	"github.com/SkadidleSkadoodle/snapmural/internal/web"
 )
 
 func main() {

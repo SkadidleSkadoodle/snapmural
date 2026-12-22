@@ -38,13 +38,13 @@ func TestPhoneLinkIsPrivate(t *testing.T) {
 }
 
 func TestFirewallRule(t *testing.T) {
-	exe := `C:\Apps\spanwall-daemon.exe`
+	exe := `C:\Apps\snapmural-daemon.exe`
 	for rule, want := range map[string]string{
-		`v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App=c:\apps\Spanwall-daemon.exe|Name=x|`: "allow",
-		`v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|App=C:\Apps\spanwall-daemon.exe|`:        "block",
-		`v2.33|Action=Block|Active=FALSE|Dir=In|App=C:\Apps\spanwall-daemon.exe|`:                  "",
-		`v2.33|Action=Allow|Active=TRUE|Dir=Out|App=C:\Apps\spanwall-daemon.exe|`:                  "",
-		`v2.33|Action=Allow|Active=TRUE|Dir=In|App=C:\Apps\other.exe|`:                             "",
+		`v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=6|App=c:\apps\Snapmural-daemon.exe|Name=x|`: "allow",
+		`v2.33|Action=Block|Active=TRUE|Dir=In|Protocol=6|App=C:\Apps\snapmural-daemon.exe|`:        "block",
+		`v2.33|Action=Block|Active=FALSE|Dir=In|App=C:\Apps\snapmural-daemon.exe|`:                  "",
+		`v2.33|Action=Allow|Active=TRUE|Dir=Out|App=C:\Apps\snapmural-daemon.exe|`:                  "",
+		`v2.33|Action=Allow|Active=TRUE|Dir=In|App=C:\Apps\other.exe|`:                              "",
 	} {
 		if got := ruleFor(rule, exe); got != want {
 			t.Errorf("%s: %q, want %q", rule, got, want)

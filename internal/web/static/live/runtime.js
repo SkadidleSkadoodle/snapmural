@@ -1,17 +1,23 @@
-// Spanwall live runtime. A scene fills a character grid laid out in desk mm;
+// Snapmural live runtime. A scene fills a character grid laid out in desk mm;
 // this page draws it on the GPU through each monitor's measured shape, so
 // characters line up across bezels. One page covers every monitor.
-//   /live/            the wallpaper (inside Spanwall's window behind the icons)
+//   /live/            the wallpaper (inside Snapmural's window behind the icons)
 //   /live/?preview=1  the whole desk, flat, for the editor
 //   /live/?editor=1   the scene's whole canvas animated behind the layout editor
 //                     (framing and settings come from the editor by postMessage)
 //   &scene=name       another scene than the active one
+// A scene that came from a file somebody shared doesn't run here: this page puts a sealed frame
+// (/live/x/..., this same script, "BOXED") over the screens, which has no access to Snapmural or
+// the internet, and passes messages. See internal/server/share_windows.go.
 
 const Q = new URLSearchParams(location.search);
 const SNAP = Q.has("snapshot");
 const WORLD = SNAP && Q.has("world"); // snapshot of the scene's whole canvas
 const EDITOR = Q.has("editor"); // behind the layout editor
 const PREVIEW = Q.has("preview") || SNAP || EDITOR; // not the wallpaper: no reports
+const BOXED = location.pathname.startsWith("/live/x/");
+let box = null; // the sealed frame showing an imported scene: { el, ready }
+let PAUSED = false, pausedAt = 0; // the user's pause rules: the last frame stays
 let stopped = false;
 const host = document.getElementById("views");
 
@@ -22,7 +28,8 @@ const DEFAULT_FONT = "'Cascadia Mono', Consolas, 'Courier New', monospace";
 
 let st = null, scene = null, g = null, FR = null, views = [], raf = 0, timer = 0, failed = null;
 let coveredRects = [], live = [], t0 = performance.now(), next = 0, step = 1000 / 30;
-let stats = { frames: 0, ms: 0 }, readySent = false, loading = null;
+let stats = { frames: 0, ms: 0 }, readySent = false, loading = null, again = false; // again: asked to load once more while loading
+let busy = false; // a scene is being loaded: the one before holds its last picture and draws nothing
 let EV = { vb: null }; // editor mode: the editor's viewBox (desk mm shown)
 
 // ---- grid: what scenes see ---------------------------------------------------
@@ -352,7 +359,7 @@ function applyParams(values) {
   const out = {}, decl = (scene && scene.params) || {};
   for (const [k, d] of Object.entries(decl)) out[k] = d && "default" in d ? d.default : undefined;
   Object.assign(out, values);
-  if (g) { g.params = out; g.paramsVersion++; if ((+values._cellMM || 0) !== (g.cellMM || 0)) setTimeout(() => window.spanwall.reload(), 0); } // a new character size needs a new grid
+  if (g) { g.params = out; g.paramsVersion++; if ((+values._cellMM || 0) !== (g.cellMM || 0)) setTimeout(() => window.snapmural.reload(), 0); } // a new character size needs a new grid
   const t = values._theme;
   theme = t === "custom" ? [hex3(values._tintA || "#0a3d2a"), hex3(values._tintB || "#c8ffe0")] : THEMES[t] ? THEMES[t].map(hex3) : null;
   const before = CS;
@@ -376,11 +383,25 @@ in vec2 vMM; in vec2 vPx; out vec4 o;
 uniform vec2 uOrigin, uCell, uT; uniform mat2 uA; uniform ivec2 uGrid; uniform vec3 uBack, uTintA, uTintB; uniform float uDim; uniform int uTheme;
 uniform usampler2D uGlyph; uniform sampler2D uFg, uBg, uAtlas;
 uniform vec2 uAtlasSize, uSlot; uniform float uPad; uniform int uPerRow;
+uniform int uVid; uniform sampler2D uVideo; uniform vec2 uWorld, uVidAdj;
 uniform int uOv, uOvPx; uniform vec4 uOvRect; uniform ivec2 uOvGrid; uniform usampler2D uOGlyph; uniform sampler2D uOFg, uOBg;
 float glyph(int s, vec2 g, vec2 dx, vec2 dy) {
   vec2 inner = uSlot - 2.0 * uPad, k = inner / uAtlasSize;
   vec2 base = vec2(float(s % uPerRow), float(s / uPerRow)) * uSlot + uPad;
   return s == 0 ? 0.0 : textureGrad(uAtlas, (base + fract(g) * inner) / uAtlasSize, dx * k, dy * k).r;
+}
+// video enlarges with Catmull-Rom, which keeps edges crisp where plain filtering blurs them
+// (five filtered reads; the corners hardly count)
+vec3 video(vec2 q, vec2 dx, vec2 dy) {
+  vec2 n = vec2(textureSize(uVideo, 0));
+  if (max(length(dx * n), length(dy * n)) >= 1.0) return textureGrad(uVideo, q, dx, dy).rgb;
+  vec2 p = q * n, c = floor(p - 0.5) + 0.5, f = p - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w = w1 + w2, a = (c - 1.0) / n, b = (c + w2 / w) / n, d = (c + 2.0) / n;
+  vec4 k = vec4(w.x * w0.y, w0.x * w.y, w3.x * w.y, w.x * w3.y); float m = w.x * w.y;
+  vec3 o = textureLod(uVideo, b, 0.0).rgb * m + textureLod(uVideo, vec2(b.x, a.y), 0.0).rgb * k.x + textureLod(uVideo, vec2(a.x, b.y), 0.0).rgb * k.y
+    + textureLod(uVideo, vec2(d.x, b.y), 0.0).rgb * k.z + textureLod(uVideo, vec2(b.x, d.y), 0.0).rgb * k.w;
+  return clamp(o / (m + k.x + k.y + k.z + k.w), 0.0, 1.0);
 }
 void main(){
   vec2 g = (uA * vMM + uT - uOrigin) / uCell; // desk mm -> the scene's canvas -> cells
@@ -389,7 +410,15 @@ void main(){
   vec2 hx = dFdx(h), hy = dFdy(h);
   ivec2 c = ivec2(floor(g));
   vec3 col = uBack;
-  if (c.x >= 0 && c.y >= 0 && c.x < uGrid.x && c.y < uGrid.y) {
+  if (uVid == 1) { // a video fills the canvas
+    vec2 q = (uA * vMM + uT) / uWorld;
+    if (q.x >= 0.0 && q.y >= 0.0 && q.x <= 1.0 && q.y <= 1.0) {
+      col = video(q, dFdx(q), dFdy(q));
+      float l = dot(col, vec3(0.299, 0.587, 0.114));
+      col = uTheme == 1 ? mix(uTintA, uTintB, l) : mix(vec3(l), col, uVidAdj.y);
+      col = clamp(col * uVidAdj.x, 0.0, 1.0);
+    }
+  } else if (c.x >= 0 && c.y >= 0 && c.x < uGrid.x && c.y < uGrid.y) {
     int s = int(texelFetch(uGlyph, c, 0).r);
     vec4 fg = texelFetch(uFg, c, 0), bg = texelFetch(uBg, c, 0);
     vec3 ink = fg.bgr;
@@ -419,22 +448,30 @@ function makeView(x, y, w, h, meshes, i) {
   const p = gl.createProgram();
   gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-  const u = {}; for (const n of ["uWin", "uOrigin", "uCell", "uA", "uT", "uGrid", "uBack", "uTintA", "uTintB", "uTheme", "uDim", "uGlyph", "uFg", "uBg", "uAtlas", "uAtlasSize", "uSlot", "uPad", "uPerRow", "uOv", "uOvPx", "uOvRect", "uOvGrid", "uOGlyph", "uOFg", "uOBg"]) u[n] = gl.getUniformLocation(p, n);
+  const u = {}; for (const n of ["uWin", "uOrigin", "uCell", "uA", "uT", "uGrid", "uBack", "uTintA", "uTintB", "uTheme", "uDim", "uGlyph", "uFg", "uBg", "uAtlas", "uAtlasSize", "uSlot", "uPad", "uPerRow", "uOv", "uOvPx", "uOvRect", "uOvGrid", "uOGlyph", "uOFg", "uOBg", "uVid", "uVideo", "uWorld", "uVidAdj"]) u[n] = gl.getUniformLocation(p, n);
   const tex = (filter) => {
     const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter === gl.NEAREST ? gl.NEAREST : gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return t;
   };
-  const v = { cv, gl, p, u, w: cv.width, h: cv.height, i, tAtlas: tex(gl.LINEAR_MIPMAP_LINEAR), tGlyph: tex(gl.NEAREST), tFg: tex(gl.NEAREST), tBg: tex(gl.NEAREST), tOG: tex(gl.NEAREST), tOF: tex(gl.NEAREST), tOB: tex(gl.NEAREST), ovKey: "",
+  const v = { cv, gl, p, u, w: cv.width, h: cv.height, i, tAtlas: tex(gl.LINEAR_MIPMAP_LINEAR), tGlyph: tex(gl.NEAREST), tFg: tex(gl.NEAREST), tBg: tex(gl.NEAREST), tOG: tex(gl.NEAREST), tOF: tex(gl.NEAREST), tOB: tex(gl.NEAREST), tVid: tex(gl.LINEAR), ovKey: "",
     atlasVersion: -1, stale: true, dirty: true, meshes: [] };
   gl.bindTexture(gl.TEXTURE_2D, v.tAtlas); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 2);
-  for (const [t, f, ty, d] of [[v.tOG, gl.R16UI, gl.RED_INTEGER, new Uint16Array(1)], [v.tOF, gl.RGBA8, gl.RGBA, new Uint8Array(4)], [v.tOB, gl.RGBA8, gl.RGBA, new Uint8Array(4)]]) { // complete until a scene adds an overlay
+  for (const [t, f, ty, d] of [[v.tOG, gl.R16UI, gl.RED_INTEGER, new Uint16Array(1)], [v.tOF, gl.RGBA8, gl.RGBA, new Uint8Array(4)], [v.tOB, gl.RGBA8, gl.RGBA, new Uint8Array(4)], [v.tVid, gl.RGBA8, gl.RGBA, new Uint8Array(4)]]) { // complete until a scene adds an overlay
     gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, f, 1, 1, 0, ty, f === gl.R16UI ? gl.UNSIGNED_SHORT : gl.UNSIGNED_BYTE, d);
   }
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); // grid rows are any width
   setMeshes(v, meshes);
   return v;
+}
+
+// meshData: corner points as x, y (view pixels), x, y (desk mm), and the triangles between them.
+function meshData(m) {
+  const n = m.nx * m.ny, data = new Float32Array(n * 4), idx = [];
+  for (let k = 0; k < n; k++) data.set([m.px[2 * k], m.px[2 * k + 1], m.mm[2 * k], m.mm[2 * k + 1]], 4 * k);
+  for (let j = 0; j < m.ny - 1; j++) for (let q = 0; q < m.nx - 1; q++) { const a = j * m.nx + q; idx.push(a, a + 1, a + m.nx, a + 1, a + m.nx + 1, a + m.nx); }
+  return { data, idx: new Uint16Array(idx) };
 }
 
 // setMeshes (re)loads a view's meshes [{nx, ny, px, mm, dim}].
@@ -444,29 +481,27 @@ function setMeshes(v, meshes) {
   v.meshes = [];
   const aPx = gl.getAttribLocation(p, "aPx"), aMM = gl.getAttribLocation(p, "aMM");
   for (const m of meshes) {
-    const n = m.nx * m.ny, data = new Float32Array(n * 4);
-    for (let k = 0; k < n; k++) data.set([m.px[2 * k], m.px[2 * k + 1], m.mm[2 * k], m.mm[2 * k + 1]], 4 * k);
-    const idx = [];
-    for (let j = 0; j < m.ny - 1; j++) for (let q = 0; q < m.nx - 1; q++) { const a = j * m.nx + q; idx.push(a, a + 1, a + m.nx, a + 1, a + m.nx + 1, a + m.nx); }
+    const { data, idx } = meshData(m);
     const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
     const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(aPx); gl.vertexAttribPointer(aPx, 2, gl.FLOAT, false, 16, 0);
     gl.enableVertexAttribArray(aMM); gl.vertexAttribPointer(aMM, 2, gl.FLOAT, false, 16, 8);
     gl.bindVertexArray(null);
-    v.meshes.push({ vao, vb, ib, count: idx.length, dim: m.dim || 1 });
+    v.meshes.push({ vao, vb, ib, count: idx.length, dim: m.dim || 1, i: m.i });
   }
   v.dirty = true;
 }
 
 // editorMeshes: the whole canvas dimmed, the monitors bright, placed by the
-// editor's viewBox (desk mm) in this frame's pixels.
+// editor's viewBox (desk mm) in this frame's pixels. The editor sends the shapes
+// it outlines, so both always match, also while a monitor is being dragged.
 function editorMeshes(v) {
   if (!EV.vb) return [];
   const { x, y, w, h } = EV.vb, k = Math.min(v.w / w, v.h / h), ox = (v.w - w * k) / 2, oy = (v.h - h * k) / 2;
   const px = (mm) => mm.map((val, j) => (j % 2 ? oy + (val - y) * k : ox + (val - x) * k));
   const world = [[0, 0], [FR.W, 0], [0, FR.H], [FR.W, FR.H]].flatMap(([a, b]) => FR.toDesk(a, b));
-  return [{ nx: 2, ny: 2, px: px(world), mm: world, dim: 0.4 }, ...st.desk.monitors.map((m) => ({ nx: m.nx, ny: m.ny, px: px(m.mm), mm: m.mm }))];
+  return [{ nx: 2, ny: 2, px: px(world), mm: world, dim: 0.4 }, ...(EV.shapes || []).map((mm) => ({ nx: 2, ny: 2, px: px(mm), mm }))];
 }
 
 // The editor's pane changed size (its side panel was dragged): the scene keeps running.
@@ -479,7 +514,9 @@ function resizeEditor() {
 }
 
 function dropViews() {
-  for (const v of views) { const x = v.gl.getExtension("WEBGL_lose_context"); if (x) x.loseContext(); v.cv.remove(); }
+  for (const v of views) {
+    const x = v.gl.getExtension("WEBGL_lose_context"); if (x) x.loseContext(); v.cv.remove();
+  }
   views = [];
 }
 
@@ -504,10 +541,27 @@ function buildViews(desk) {
     views.push(makeView(0, 0, w, h, [{ nx: 2, ny: 2, px: flat(back), mm: back, dim: 0.28 }, ...desk.monitors.map((m) => ({ nx: m.nx, ny: m.ny, px: flat(m.mm), mm: m.mm }))], -1));
     return;
   }
+  if (VID) { // one canvas for all monitors: copying the picture to the GPU is what a video costs, so do it once
+    const v = makeView(0, 0, desk.window[2], desk.window[3], desk.monitors.map((m, i) => ({ nx: m.nx, ny: m.ny, px: m.px, mm: m.mm, i })), ALL);
+    views.push(v); fitVideo(v);
+    return;
+  }
   desk.monitors.forEach((m, i) => {
     const x = m.screen[0] - desk.window[0], y = m.screen[1] - desk.window[1];
     views.push(makeView(x, y, m.screen[2], m.screen[3], [{ nx: m.nx, ny: m.ny, px: m.px.map((v, j) => v - (j % 2 ? y : x)), mm: m.mm }], i));
   });
+}
+
+// fitVideo puts a video's canvas around the monitors that can be seen, and no further.
+function fitVideo(v) {
+  const on = st.desk.monitors.filter((m, i) => live[i]), dpr = devicePixelRatio || 1;
+  if (!on.length) return;
+  const x0 = Math.min(...on.map((m) => m.screen[0])), y0 = Math.min(...on.map((m) => m.screen[1]));
+  const w = Math.max(...on.map((m) => m.screen[0] + m.screen[2])) - x0, h = Math.max(...on.map((m) => m.screen[1] + m.screen[3])) - y0;
+  v.ox = x0 - st.desk.window[0]; v.oy = y0 - st.desk.window[1];
+  if (v.cv.width !== w || v.cv.height !== h) { v.cv.width = w; v.cv.height = h; }
+  Object.assign(v.cv.style, { left: v.ox / dpr + "px", top: v.oy / dpr + "px", width: w / dpr + "px", height: h / dpr + "px" });
+  v.dirty = true;
 }
 
 function sizeView(v, G) {
@@ -520,6 +574,11 @@ function sizeView(v, G) {
 
 function uploadView(v, G) {
   const gl = v.gl;
+  if (VID) {
+    if (VID.el.readyState >= 2) { gl.bindTexture(gl.TEXTURE_2D, v.tVid); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, VID.el); }
+    v.stale = false;
+    return;
+  }
   gl.bindTexture(gl.TEXTURE_2D, v.tGlyph); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, G.cols, G.rows, gl.RED_INTEGER, gl.UNSIGNED_SHORT, glyphs);
   gl.bindTexture(gl.TEXTURE_2D, v.tFg); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, G.cols, G.rows, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(G.fg.buffer));
   if (G.bgUsed) { gl.bindTexture(gl.TEXTURE_2D, v.tBg); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, G.cols, G.rows, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(G.bg.buffer)); }
@@ -551,7 +610,8 @@ function parseColor(c, dflt) {
 
 function drawView(v, G) {
   const gl = v.gl, u = v.u, back = parseColor(scene && scene.background, 0x05070a);
-  gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+  if (v.i === ALL) gl.viewport(-v.ox, v.cv.height + v.oy - v.h, v.w, v.h); // the canvas is a part of the desktop
+  else gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
   if (v.i < 0) { gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); } // a monitor's mesh covers its whole canvas
   gl.useProgram(v.p);
   gl.uniform2f(u.uWin, v.w, v.h); gl.uniform2f(u.uOrigin, G.x0, G.y0); gl.uniform2f(u.uCell, G.cw, G.ch);
@@ -560,17 +620,20 @@ function drawView(v, G) {
   gl.uniform1i(u.uTheme, theme ? 1 : 0);
   if (theme) { gl.uniform3fv(u.uTintA, theme[0]); gl.uniform3fv(u.uTintB, theme[1]); }
   gl.uniform2f(u.uAtlasSize, AW, AH); gl.uniform2f(u.uSlot, SW, SH); gl.uniform1f(u.uPad, PAD); gl.uniform1i(u.uPerRow, PER_ROW);
-  [v.tGlyph, v.tFg, v.tBg, v.tAtlas, v.tOG, v.tOF, v.tOB].forEach((t, k) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, t); });
+  [v.tGlyph, v.tFg, v.tBg, v.tAtlas, v.tOG, v.tOF, v.tOB, v.tVid].forEach((t, k) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, t); });
   gl.uniform1i(u.uGlyph, 0); gl.uniform1i(u.uFg, 1); gl.uniform1i(u.uBg, 2); gl.uniform1i(u.uAtlas, 3); gl.uniform1i(u.uOGlyph, 4); gl.uniform1i(u.uOFg, 5); gl.uniform1i(u.uOBg, 6);
+  gl.uniform1i(u.uVideo, 7); gl.uniform1i(u.uVid, VID ? 1 : 0); gl.uniform2f(u.uWorld, FR.W, FR.H);
+  if (VID) { const n = (x) => (x === undefined || !isFinite(+x) ? 1 : +x); gl.uniform2f(u.uVidAdj, n(G.params.brightness), n(G.params.saturation)); }
   const ov = WORLD ? null : G.ov, rect = ov && v.ovKey === ov.cols + "x" + ov.rows && (v.i >= 0 ? overlayPx(ov, v) : overlayRect(ov));
   gl.uniform1i(u.uOv, rect ? 1 : 0); gl.uniform1i(u.uOvPx, v.i >= 0 ? 1 : 0);
   if (rect) { gl.uniform4f(u.uOvRect, rect[0], rect[1], rect[2], rect[3]); gl.uniform2i(u.uOvGrid, ov.cols, ov.rows); }
-  for (const m of v.meshes) { gl.uniform1f(u.uDim, m.dim); gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0); }
+  for (const m of v.meshes) { if (v.i === ALL && !live[m.i]) continue; gl.uniform1f(u.uDim, m.dim); gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0); }
   gl.bindVertexArray(null);
   v.dirty = false;
 }
 
-const seen = (v) => v.i < 0 || live[v.i]; // not covered by a window
+const ALL = -2; // the view with every monitor in it
+const seen = (v) => (v.i === ALL ? live.some(Boolean) : v.i < 0 || live[v.i]); // not covered by a window
 const anySeen = () => views.some(seen);
 
 // render pushes the grid to every view that can be seen. Views behind
@@ -585,30 +648,187 @@ function render(changed) {
   }
 }
 
+// ---- video wallpapers: a scene with video: "file" (in the scenes' media folder) ------------
+
+let VID = null; // { el, last, asked, spare }
+let dropVideo = null; // gives up on a video that is still opening
+
+// openVideo turns a video scene into one that draws: the video element plays muted and in a
+// loop, and each view copies its current picture to the GPU and shows it through its mesh.
+function openVideo(sc) {
+  const url = new URL("media/" + encodeURIComponent(sc.video), location.href).href, el = videoEl();
+  const v = { el, url, last: -1 };
+  const opened = new Promise((ok, bad) => {
+    let secs = 0; // a hidden page (every screen covered) opens no video, so that time doesn't count
+    const end = (f, x) => { clearInterval(t); dropVideo = null; f(x); };
+    const no = (msg) => { end(bad, new Error(msg)); el.onerror = null; el.removeAttribute("src"); el.load(); };
+    const t = setInterval(() => { if (!document.hidden && ++secs >= 15) no("the video took too long to open"); }, 1000);
+    dropVideo = () => no("another wallpaper was chosen");
+    el.onloadeddata = () => end(ok);
+    el.onerror = () => no("this PC can't play this video. MP4 (H.264) and WebM always work");
+  });
+  if (!PREVIEW) ready(); // the window starts hidden, and a hidden page opens no video
+  el.src = url;
+  return opened.then(async () => {
+    if (SNAP && el.duration > 2) await new Promise((ok) => { el.onseeked = ok; el.currentTime = Math.min(el.duration / 4, 20); setTimeout(ok, 3000); });
+    VID = v;
+    return Object.assign({}, sc, {
+      cell: { h: 12 }, maxCells: 6000,
+      draw(G) {
+        const rate = Math.max(0.1, Math.min(4, +G.params.speed || 1));
+        if (v.el.playbackRate !== rate) v.el.playbackRate = rate;
+        if (v.el.currentTime === v.last) return false;
+        v.last = v.el.currentTime;
+        return true;
+      },
+    });
+  });
+}
+
+function videoEl() {
+  const el = document.createElement("video");
+  el.muted = true; el.loop = true; el.playsInline = true; el.preload = "auto"; el.crossOrigin = "anonymous";
+  return el;
+}
+
+function dropEl(el) { el.onended = el.onerror = null; el.pause(); el.removeAttribute("src"); el.load(); }
+
+function closeVideo() {
+  if (!VID) return;
+  const v = VID; VID = null;
+  clearTimeout(v.cue); dropEl(v.el); if (v.spare) dropEl(v.spare);
+}
+
+// loopVideo joins the end of a video to its start. A browser's own loop seeks back, which holds the
+// last picture and then skips a few. So shortly before the end a second player opens the same file,
+// waits on the first picture and takes over when the last one has been shown. If it isn't ready in time
+// the browser's loop does it. mt is the time of the picture just shown.
+const LOOP_AHEAD = 3; // seconds
+function loopVideo(v, mt) {
+  const el = v.el, rate = el.playbackRate, left = (el.duration - mt) / rate;
+  if (SNAP || !isFinite(left) || el.duration < 2) return;
+  if (!v.spare) {
+    if (left > LOOP_AHEAD || left < 0.5) return;
+    const s = v.spare = videoEl();
+    s.onerror = () => { if (v.spare === s) { v.spare = null; dropEl(s); } };
+    s.src = v.url;
+    return;
+  }
+  if (v.cue || left > 0.3) { if (!v.cue && left > LOOP_AHEAD + 1) { dropEl(v.spare); v.spare = null; } return; } // missed it: the browser looped
+  if (v.spare.readyState < 4) return;
+  v.cue = setTimeout(() => {
+    v.cue = 0;
+    const s = v.spare;
+    if (v !== VID || !s || el.paused) return; // held or covered just now: next time
+    el.loop = false; s.playbackRate = rate;
+    s.requestVideoFrameCallback((now, m) => { // its first picture is up
+      if (v !== VID || v.spare !== s) return;
+      v.el = s; v.spare = null; v.last = -1; dropEl(el);
+      v.asked = false; frame(now); syncVideo(); loopVideo(v, m.mediaTime);
+    });
+    s.play().catch(() => { v.spare = null; dropEl(s); el.loop = true; el.play().catch(() => {}); });
+  }, Math.max(0, left * 1000 - LOOP_LEAD));
+}
+const LOOP_LEAD = 25; // ms from play() to the first picture
+
+// The video only runs while somebody can see it.
+function syncVideo() {
+  if (!VID) return;
+  const go = !stopped && !PAUSED && !failed && anySeen() && (SNAP || !document.hidden);
+  if (go && VID.el.paused) VID.el.play().catch(() => {});
+  else if (!go && !VID.el.paused) VID.el.pause();
+}
+
+// ---- the sealed frame for imported scenes ----------------------------------------------------
+
+function closeBox() { if (box) { box.el.remove(); box = null; } }
+
+function openBox() {
+  closeBox(); dropViews(); closeVideo(); g = null; scene = null; failed = null;
+  const el = document.createElement("iframe");
+  el.setAttribute("sandbox", "allow-scripts"); el.setAttribute("allow", "autoplay");
+  Object.assign(el.style, { position: "fixed", inset: "0", width: "100%", height: "100%", border: "0" });
+  el.src = st.box + location.search;
+  box = { el, ready: false };
+  host.appendChild(el);
+}
+
+const toBox = (m) => { if (box && box.ready) box.el.contentWindow.postMessage(m, "*"); };
+
+// The settings an imported scene declares end up in the editor's controls: plain values only.
+function cleanParams(decl) {
+  const out = {}, val = (v) => (typeof v === "number" || typeof v === "boolean" ? v : v == null ? undefined : String(v).slice(0, 200));
+  for (const [k, d] of Object.entries(decl && typeof decl === "object" ? decl : {}).slice(0, 60)) {
+    if (!/^[A-Za-z0-9_]{1,40}$/.test(k) || !d || typeof d !== "object") continue;
+    const o = { label: String(d.label || k).slice(0, 80), type: String(d.type || "").slice(0, 20), default: val(d.default) };
+    for (const n of ["min", "max", "step"]) if (d[n] != null && isFinite(+d[n])) o[n] = +d[n];
+    if (Array.isArray(d.options)) o.options = d.options.slice(0, 60).map(val);
+    out[k] = o;
+  }
+  return out;
+}
+
+// What the frame may ask for: nothing but showing that it works, its settings for the editor,
+// and handing over the snapshot this page asked for.
+function fromBox(d) {
+  if (d.type === "boxready") {
+    box.ready = true;
+    toBox({ type: "load", st, ev: EV, covered: coveredRects, paused: PAUSED });
+  } else if (d.type === "report" && d.body) {
+    const b = d.body, out = {};
+    for (const k of ["cols", "rows", "glyphs", "fps", "ms", "line", "monitors", "visible", "views"]) if (isFinite(b[k])) out[k] = +b[k];
+    if (b.error) out.error = String(b.error).slice(0, 300);
+    if (b.loaded) out.loaded = true;
+    report(out);
+  } else if (d.type === "drawn") ready();
+  else if (d.type === "scene") tell({ type: "scene", scene: st.scene, params: cleanParams(d.params), values: st.params || {}, cols: +d.cols, rows: +d.rows });
+  else if (d.type === "error") tell({ type: "error", scene: st.scene, message: String(d.message).slice(0, 300), line: +d.line || 0 });
+  else if (d.type === "thumb" && SNAP && !stopped) saveThumb(d.blob instanceof Blob ? d.blob : null);
+}
+
+function ready() {
+  if (readySent) return;
+  readySent = true;
+  if (BOXED) tell({ type: "drawn" });
+  else try { window.chrome.webview.postMessage("ready"); } catch (e) { /* preview */ }
+}
+
 // ---- loading and the frame loop ---------------------------------------------------
 
 async function load() {
-  const qs = Q.get("scene") ? "?scene=" + encodeURIComponent(Q.get("scene")) : "";
-  st = await (await fetch("/api/live/runtime" + qs, { cache: "no-store" })).json();
-  if (st.error) throw new Error(st.error);
-  failed = null;
+  busy = true;
+  if (!BOXED) { // the sealed page gets st from the page around it
+    const qs = Q.get("scene") ? "?scene=" + encodeURIComponent(Q.get("scene")) : "";
+    st = await (await fetch("/api/live/runtime" + qs, { cache: "no-store" })).json();
+    if (st.error) throw new Error(st.error);
+    if (st.box) { openBox(); return; }
+    closeBox();
+  }
+  failed = null; closeVideo();
+  // connections the page's policy doesn't cover (the browser flag in the Go code is the second lock)
+  if (BOXED) for (const k of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "WebTransport"]) { try { delete window[k]; } catch (e) { /* not there */ } }
+  let sc; // becomes the scene only once it is complete: nothing may draw half of it
   try {
-    const mod = await import(`/live/scenes/${encodeURIComponent(st.scene)}.js?v=${st.version}`);
-    scene = mod.default || mod;
-    if (typeof scene.draw !== "function") throw new Error("the scene has no draw(g, t, dt) function");
-  } catch (e) { scene = { draw() { return false; } }; failed = e; failed.line = await syntaxLine(st.scene, st.version); }
-  const font = st.font || scene.font || DEFAULT_FONT;
+    const mod = await import(`./scenes/${encodeURIComponent(st.scene)}.js?v=${st.version}`);
+    sc = mod.default || mod;
+    if (sc.video && typeof sc.draw !== "function") sc = await openVideo(sc);
+    if (typeof sc.draw !== "function") throw new Error("the scene has no draw(g, t, dt) function");
+  } catch (e) { sc = { draw() { return false; } }; failed = e; failed.line = await syntaxLine(st.scene, st.version); }
+  if (again) return; // something else was chosen meanwhile: that is loaded next
+  const font = st.font || sc.font || DEFAULT_FONT;
   try { await document.fonts.load(`48px ${font}`); } catch (e) { /* fall back */ }
+  scene = sc;
   setFont(font);
   if (EDITOR && EV.frame) st.frame = EV.frame;
   if (EDITOR && EV.params) st.params = EV.params;
   FR = makeFrame(st.desk, st.frame);
   g = makeGrid(st.desk, scene, FR);
   applyParams(st.params);
+  live = st.desk.monitors.map(() => true);
   buildViews(st.desk);
   for (const v of views) sizeView(v, g);
-  live = st.desk.monitors.map(() => true); applyCovered();
-  step = 1000 / Math.max(1, Math.min(60, st.fps || scene.fps || 30));
+  applyCovered();
+  setStep();
   if (!failed && scene.setup) { try { await scene.setup(g); } catch (e) { failed = e; } }
   if (EDITOR) tell({ type: "scene", scene: st.scene, params: (scene && scene.params) || {}, values: st.params || {}, cols: g.cols, rows: g.rows });
   if (failed) showError(failed);
@@ -617,26 +837,30 @@ async function load() {
   // frames) until the page says it is ready.
   if (raf) { cancelAnimationFrame(raf); raf = 0; }
   if (timer) { clearTimeout(timer); timer = 0; }
-  t0 = performance.now(); next = t0;
+  t0 = performance.now(); next = t0; busy = false;
   frame(t0, true);
-  if (!readySent) { readySent = true; try { window.chrome.webview.postMessage("ready"); } catch (e) { /* preview */ } }
+  ready();
   if (SNAP) setTimeout(snapshot, 1500);
 }
 
+function setStep() { step = 1000 / Math.max(1, Math.min(60, st.fps || (VID && g.params.smooth ? 60 : scene.fps) || 30)); }
+
 function snapshot() {
+  views[0].cv.toBlob((b) => { if (BOXED) { stopped = true; syncVideo(); tell({ type: "thumb", blob: b }); } else saveThumb(b); }, "image/png");
+}
+
+function saveThumb(b) {
   const name = st.scene, ver = WORLD ? `${st.version}@${st.charMM || 0}` : st.version; // matches the server's worldVersion
-  const done = (ok) => { stopped = true; try { parent.postMessage({ snapshot: name, world: WORLD, ok }, location.origin); } catch (e) { /* not in a frame */ } };
-  views[0].cv.toBlob((b) => {
-    if (!b) return done(false);
-    fetch(`/api/live/thumb?name=${encodeURIComponent(name)}&ver=${encodeURIComponent(ver)}${WORLD ? "&kind=world" : ""}`, { method: "POST", body: b })
-      .then((r) => done(r.ok)).catch(() => done(false));
-  }, "image/png");
+  const done = (ok) => { stopped = true; syncVideo(); try { parent.postMessage({ snapshot: name, world: WORLD, ok }, location.origin); } catch (e) { /* not in a frame */ } };
+  if (!b) return done(false);
+  fetch(`/api/live/thumb?name=${encodeURIComponent(name)}&ver=${encodeURIComponent(ver)}${WORLD ? "&kind=world" : ""}`, { method: "POST", body: b })
+    .then((r) => done(r.ok)).catch(() => done(false));
 }
 
 // errorLine finds the scene's line in an error's stack.
 function errorLine(e) {
   if (e && e.line) return e.line;
-  const m = new RegExp(`/live/scenes/${st.scene}\\.js[^:\\s]*:(\\d+):(\\d+)`).exec((e && e.stack) || "");
+  const m = new RegExp(`/scenes/${st.scene}\\.js[^:\\s]*:(\\d+):(\\d+)`).exec((e && e.stack) || "");
   return m ? +m[1] : 0;
 }
 
@@ -645,16 +869,16 @@ function errorLine(e) {
 function syntaxLine(name, ver) {
   return new Promise((resolve) => {
     const el = document.createElement("script"), done = (n) => { removeEventListener("error", onErr); el.remove(); resolve(n); };
-    const onErr = (ev) => { if (ev.filename && ev.filename.includes(`/live/scenes/${name}.js`)) { ev.preventDefault(); done(ev.lineno || 0); } };
+    const onErr = (ev) => { if (ev.filename && ev.filename.includes(`/scenes/${name}.js`)) { ev.preventDefault(); done(ev.lineno || 0); } };
     addEventListener("error", onErr);
-    el.type = "module"; el.src = `/live/scenes/${encodeURIComponent(name)}.js?v=${ver}&check=${Date.now()}`;
+    el.type = "module"; el.src = `./scenes/${encodeURIComponent(name)}.js?v=${ver}&check=${Date.now()}`;
     el.onload = () => done(0);
     document.head.appendChild(el);
     setTimeout(() => done(0), 3000);
   });
 }
 
-function tell(msg) { try { if (parent !== window) parent.postMessage(msg, location.origin); } catch (e) { /* no editor */ } }
+function tell(msg) { try { if (parent !== window) parent.postMessage(msg, BOXED ? "*" : location.origin); } catch (e) { /* no editor */ } }
 
 function showError(e) {
   const msg = String((e && e.message) || e).slice(0, 300), line = errorLine(e);
@@ -670,21 +894,31 @@ function showError(e) {
 // Frames are paced by a timer, then drawn in the next animation frame, so a
 // 240 Hz monitor doesn't wake the page 240 times a second.
 function schedule() {
-  if (stopped || timer || raf || !anySeen()) return;
+  syncVideo();
+  if (stopped || busy || PAUSED || timer || raf || !anySeen()) return;
+  if (VID && !SNAP && VID.el.requestVideoFrameCallback) { // once per picture of the video, no more
+    if (VID.asked) return;
+    const v = VID; v.asked = true;
+    const el = v.el;
+    el.requestVideoFrameCallback((now, m) => { if (v !== VID || el !== v.el) return; v.asked = false; frame(now); loopVideo(v, m.mediaTime); });
+    return;
+  }
   if (SNAP) { timer = setTimeout(() => { timer = 0; frame(performance.now()); }, Math.max(0, next - performance.now())); return; } // hidden frames get no rAF
   timer = setTimeout(() => { timer = 0; raf = requestAnimationFrame(frame); }, Math.max(0, next - performance.now() - 3));
 }
 
 function frame(now, first) {
   raf = 0;
-  if (!first && !anySeen()) return; // every monitor covered: stop until one shows again
-  if (!first && now < next - 1.5) { schedule(); return; }
+  if (busy) return;
+  if (!first && (PAUSED || !anySeen())) return; // every monitor covered: stop until one shows again
+  // a video's pictures come unevenly: skip only what is over the limit
+  if (!first && now < next - (VID ? step * 0.4 : 1.5)) { schedule(); return; }
   next = Math.max(next + step, now + step * 0.5);
   const w0 = performance.now();
   let changed = false;
   if (!failed) {
     g.dt = step / 1000; g.frameNo++;
-    try { changed = scene.draw(g, (now - t0) / 1000, step / 1000) !== false; }
+    try { changed = scene.draw(g, ((PAUSED ? pausedAt : now) - t0) / 1000, step / 1000) !== false; }
     catch (e) { failed = e; showError(e); }
   }
   render(changed);
@@ -695,28 +929,41 @@ function frame(now, first) {
 function report(extra) {
   if (PREVIEW) return;
   const body = Object.assign({ scene: st && st.scene, cols: g && g.cols, rows: g && g.rows, glyphs: A.next - 1 }, extra);
+  if (BOXED) { tell({ type: "report", body }); return; }
   fetch("/api/live/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
 }
 setInterval(() => {
   if (!st || (!stats.frames && !failed)) return;
-  report({ fps: +(stats.frames / 10).toFixed(1), ms: stats.frames ? +(stats.ms / stats.frames).toFixed(2) : 0 });
+  report(Object.assign({ fps: +(stats.frames / 10).toFixed(1), ms: stats.frames ? +(stats.ms / stats.frames).toFixed(2) : 0 }, VID ? { video: VID.el.paused ? "paused" : +VID.el.currentTime.toFixed(1) } : {}));
   stats = { frames: 0, ms: 0 };
 }, 10000);
 
 function applyCovered() {
   if (!st) return;
   live = st.desk.monitors.map((m) => !coveredRects.some((c) => Math.abs(c[0] - m.screen[0]) < 4 && Math.abs(c[1] - m.screen[1]) < 4 && Math.abs(c[2] - m.screen[2]) < 8));
-  for (const v of views) v.dirty = true;
+  for (const v of views) { v.dirty = true; if (v.i === ALL) fitVideo(v); }
   if (g) render(false);
   schedule();
 }
 
-// called by Spanwall's window
-window.spanwall = {
-  reload() { if (!loading) loading = load().catch((e) => report({ error: String(e) })).finally(() => (loading = null)); },
-  covered(rects) { coveredRects = rects || []; applyCovered(); },
+// called by Snapmural's window
+window.snapmural = {
+  reload() {
+    if (loading) { again = true; if (dropVideo) dropVideo(); return; }
+    loading = load().catch((e) => { console.error(e); report({ error: String(e) }); }).finally(() => { loading = null; busy = false; if (again) { again = false; window.snapmural.reload(); } else if (g) schedule(); });
+  },
+  covered(rects) { coveredRects = rects || []; if (box) return toBox({ type: "covered", rects: coveredRects }); applyCovered(); },
+  // the pause rules (battery, chosen apps): hold the last frame, then go on where it stopped
+  pause(on) {
+    if (box) { PAUSED = !!on; return toBox({ type: "pause", on: PAUSED }); }
+    if (PAUSED === !!on) return;
+    PAUSED = !!on;
+    if (PAUSED) pausedAt = performance.now(); else { t0 += performance.now() - pausedAt; next = performance.now(); }
+    schedule();
+  },
   // framing changed (dragged in the editor, or saved): no reload, the scene keeps running
   setFrame(m) {
+    if (box) { if (!m.scene || m.scene === st.scene) st.frame = m.frame; return toBox({ type: "frame", m }); }
     if (!st || !g || (m.scene && m.scene !== st.scene)) return;
     st.frame = m.frame; FR = makeFrame(st.desk, m.frame); placeMonitors(g, st.desk, FR);
     if (EDITOR) for (const v of views) setMeshes(v, editorMeshes(v));
@@ -724,28 +971,52 @@ window.spanwall = {
     render(false); schedule();
   },
   setParams(m) {
+    if (box) { if (!m.scene || m.scene === st.scene) st.params = m.params; return toBox({ type: "params", params: m.params, m }); }
     if (!st || !g || (m.scene && m.scene !== st.scene)) return;
-    st.params = m.params; applyParams(m.params);
+    st.params = m.params;
+    if (busy) return; // the scene being loaded starts with these
+    applyParams(m.params);
     if (!failed && scene.paramsChanged) { try { scene.paramsChanged(g); } catch (e) { failed = e; showError(e); } }
-    render(true); schedule();
+    setStep();
+    if (PAUSED) frame(performance.now(), true); // show the change on the frozen picture
+    else render(true);
+    schedule();
   },
 };
 // the layout editor drives the editor mode: its view, the framing being dragged, settings
 addEventListener("message", (e) => {
-  if (!EDITOR || e.origin !== location.origin || !e.data) return;
   const d = e.data;
+  if (!d) return;
+  if (box && e.source === box.el.contentWindow) { fromBox(d); return; }
+  if (e.source !== parent) return;
+  if (BOXED) { // orders from the page around this one
+    if (d.type === "load") {
+      st = d.st; if (d.ev) EV = d.ev; coveredRects = d.covered || [];
+      if (d.paused) { PAUSED = true; pausedAt = performance.now(); }
+      return window.snapmural.reload();
+    }
+    if (d.type === "covered") return window.snapmural.covered(d.rects);
+    if (d.type === "pause") return window.snapmural.pause(d.on);
+    if (d.type === "frame") return window.snapmural.setFrame(d.m);
+    if (d.type === "params" && d.m) return window.snapmural.setParams(d.m);
+  } else if (e.origin !== location.origin) return;
+  if (!EDITOR) return;
+  if (box && (d.type === "view" || d.type === "params")) toBox(d);
   if (d.type === "view") {
-    EV.vb = d.vb;
-    if (d.frame) { EV.frame = d.frame; if (st) window.spanwall.setFrame({ frame: d.frame }); }
+    EV.vb = d.vb; EV.shapes = d.shapes;
+    if (d.frame) { EV.frame = d.frame; if (st && !box) window.snapmural.setFrame({ frame: d.frame }); }
     for (const v of views) setMeshes(v, editorMeshes(v));
     if (g) { render(false); schedule(); }
   } else if (d.type === "params") {
     EV.params = d.params;
-    window.spanwall.setParams({ params: d.params });
+    if (!box) window.snapmural.setParams({ params: d.params });
   }
 });
 document.addEventListener("visibilitychange", () => { for (const v of views) v.dirty = true; schedule(); });
 if (EDITOR) addEventListener("resize", resizeEditor);
-else if (PREVIEW) addEventListener("resize", () => window.spanwall.reload());
-if (EDITOR) tell({ type: "hello" });
-window.spanwall.reload();
+else if (PREVIEW && !BOXED) addEventListener("resize", () => window.snapmural.reload());
+if (BOXED) tell({ type: "boxready" });
+else {
+  if (EDITOR) tell({ type: "hello" });
+  window.snapmural.reload();
+}

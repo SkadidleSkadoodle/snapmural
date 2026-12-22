@@ -1,4 +1,4 @@
-// Package config stores Spanwall's settings and layouts as JSON.
+// Package config stores Snapmural's settings and layouts as JSON.
 package config
 
 import (
@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // Config is the whole settings file.
@@ -50,30 +51,41 @@ type Config struct {
 	// Ratings marks images (lower-case file name) "fav" (shown more often)
 	// or "ban" (never shown by the slideshow).
 	Ratings map[string]string `json:"ratings,omitempty"`
-	// Folders group library images (by lower-case file name); an image can
-	// be in any number of them. "Day" and "Night" always exist and feed the
-	// day/night schedule.
+	// Folders group wallpapers: images by lower-case file name, scenes as
+	// "live:<name>". A wallpaper can be in any number of them.
 	Folders []Folder `json:"folders,omitempty"`
 	// Removed lists wallpapers (lower-case file names) the user removed from
 	// the library, so syncs and sources don't download them again.
 	Removed []string `json:"removed,omitempty"`
-	// Periods is from an earlier version (day/night tags); Load moves it
-	// into the Day and Night folders.
-	Periods map[string]string `json:"periods,omitempty"`
-	// Schedule switches between day and night images.
-	Schedule Schedule `json:"schedule"`
+	// Starter is the starter folder: a few wallpapers a new user can try
+	// without them being in the library. nil (configs from before it
+	// existed) means every built-in scene is in the library.
+	Starter *Starter `json:"starter,omitempty"`
+	// Location is for scenes that use it, such as the weather. (The key is
+	// from when it also set the hours of day and night wallpapers.)
+	Location Location `json:"schedule"`
 	// Sync copies the wallpaper's look to Windows.
 	Sync SyncOptions `json:"sync"`
 	// Sources are other places new wallpapers are downloaded from.
 	Sources Sources `json:"sources"`
 	// Live is the animated (ASCII scene) wallpaper.
 	Live Live `json:"live"`
+	// SetupDone is set once the first-run guide was finished or skipped.
+	SetupDone bool `json:"setupDone,omitempty"`
+	// NoUpdateCheck turns off the daily look for a new version.
+	NoUpdateCheck bool `json:"noUpdateCheck,omitempty"`
+}
+
+// NeedsSetup reports whether to show the first-run guide: nothing was ever
+// put on the screens with this config.
+func (c *Config) NeedsSetup() bool {
+	return !c.SetupDone && c.LastApplied == nil && !c.Live.Enabled && c.Photo == nil
 }
 
 // Live is the animated wallpaper: a scene drawn behind the desktop icons.
 type Live struct {
 	Enabled bool    `json:"enabled"`
-	Scene   string  `json:"scene,omitempty"`  // scene file name without .js (default "plasma")
+	Scene   string  `json:"scene,omitempty"`  // scene file name without .js (default DefaultScene)
 	FPS     int     `json:"fps,omitempty"`    // frame cap; 0 = the scene's own
 	CharMM  float64 `json:"charMM,omitempty"` // character height in mm; 0 = the scene's own
 	Font    string  `json:"font,omitempty"`   // CSS font family; empty = Cascadia Mono, Consolas
@@ -84,17 +96,21 @@ type Live struct {
 	// scene declares, plus _theme, _tintA, _tintB and _charset, which any
 	// scene takes.
 	Params map[string]map[string]any `json:"params,omitempty"`
-	// Schedule shows one scene by day and another at night, switching like
-	// the still wallpapers' day and night (sunrise and sunset, or Windows'
-	// light and dark mode).
-	Schedule LiveSchedule `json:"schedule"`
+	Pause  LivePause                 `json:"pause"`
 }
 
-// LiveSchedule is the animation's day and night scenes.
-type LiveSchedule struct {
-	Enabled bool   `json:"enabled"`
-	Day     string `json:"day,omitempty"`
-	Night   string `json:"night,omitempty"`
+// LivePause says when the animation holds still (the last frame stays on
+// screen and costs nothing). Covered monitors always pause.
+type LivePause struct {
+	Battery bool       `json:"battery,omitempty"` // whenever the PC runs on its battery
+	NoSaver bool       `json:"noSaver,omitempty"` // keep moving in Windows' battery saver (default: pause)
+	Apps    []PauseApp `json:"apps,omitempty"`
+}
+
+// PauseApp pauses the animation for one program.
+type PauseApp struct {
+	Exe  string `json:"exe"`  // "game.exe", lower case
+	When string `json:"when"` // "front": while its window is in front; "running": as long as it runs
 }
 
 // LiveFrame is how a scene's canvas sits behind the monitors, in the same
@@ -109,10 +125,13 @@ type LiveFrame struct {
 	FlipY  bool    `json:"flipY,omitempty"`
 }
 
+// DefaultScene is shown when the animation is turned on without choosing.
+const DefaultScene = "the-hill"
+
 // SceneName returns the live scene to show.
 func (l Live) SceneName() string {
 	if l.Scene == "" {
-		return "plasma"
+		return DefaultScene
 	}
 	return l.Scene
 }
@@ -126,16 +145,22 @@ type Profile struct {
 	Updated string   `json:"updated,omitempty"`
 }
 
-// Schedule shows the Day folder by day and the Night folder at night,
-// when Enabled. Mode says when night starts: "sun" (sunrise and sunset at
-// Lat, Lon) or "theme" (Windows light or dark mode). Current is the period
-// last applied.
-type Schedule struct {
-	Enabled bool    `json:"enabled"`
-	Mode    string  `json:"mode,omitempty"`
-	Lat     float64 `json:"lat,omitempty"`
-	Lon     float64 `json:"lon,omitempty"`
-	Current string  `json:"current,omitempty"`
+// Location is a place on Earth, for scenes; zero when unknown.
+type Location struct {
+	Lat float64 `json:"lat,omitempty"`
+	Lon float64 `json:"lon,omitempty"`
+}
+
+// Starter is the state of the starter folder. Added lists its scenes that
+// the user put in the library (its images are copied to the wallpaper folder).
+type Starter struct {
+	Hidden bool     `json:"hidden,omitempty"`
+	Added  []string `json:"added,omitempty"`
+}
+
+// SceneInLibrary reports whether a built-in scene is part of the library.
+func (c *Config) SceneInLibrary(name string) bool {
+	return c.Starter == nil || slices.Contains(c.Starter.Added, name)
 }
 
 // SyncOptions: Accent sets the Windows accent colour from the wallpaper;
@@ -161,23 +186,10 @@ type Sources struct {
 	LastResult string   `json:"lastResult,omitempty"`
 }
 
-// Folder is a named group of library images.
+// Folder is a named group of wallpapers.
 type Folder struct {
 	Name   string   `json:"name"`
-	Images []string `json:"images,omitempty"` // lower-case file names
-}
-
-// Built-in folders, always present, in this order before the user's own.
-var BuiltinFolders = []string{"Day", "Night"}
-
-// IsBuiltin reports whether name is a built-in folder.
-func IsBuiltin(name string) bool {
-	for _, b := range BuiltinFolders {
-		if strings.EqualFold(b, name) {
-			return true
-		}
-	}
-	return false
+	Images []string `json:"images,omitempty"` // lower-case file names, or "live:<scene>"
 }
 
 // FolderIndex finds a folder by name (case-insensitive), or -1.
@@ -190,25 +202,19 @@ func (c *Config) FolderIndex(name string) int {
 	return -1
 }
 
-// ensureFolders adds the built-in folders and moves old day/night tags in.
-func (c *Config) ensureFolders() {
-	for k, b := range BuiltinFolders {
-		if i := c.FolderIndex(b); i < 0 {
-			c.Folders = append(c.Folders[:min(k, len(c.Folders))], append([]Folder{{Name: b}}, c.Folders[min(k, len(c.Folders)):]...)...)
-		}
+// dropDayNight takes out the Day and Night folders older versions always
+// made, unless something was put in them.
+func (c *Config) dropDayNight() {
+	c.Folders = slices.DeleteFunc(c.Folders, func(f Folder) bool {
+		return len(f.Images) == 0 && (strings.EqualFold(f.Name, "Day") || strings.EqualFold(f.Name, "Night"))
+	})
+	if s := &c.Slideshow.Source; (*s == "Day" || *s == "Night") && c.FolderIndex(*s) < 0 {
+		*s = ""
 	}
-	for img, p := range c.Periods {
-		switch p {
-		case "day":
-			c.SetInFolder("Day", img, true)
-		case "night":
-			c.SetInFolder("Night", img, true)
-		}
-	}
-	c.Periods = nil
 }
 
-var reservedFolders = []string{"all", "favourites", "favorites", "banned"}
+// Names the slideshow already uses for its own albums.
+var reservedFolders = []string{"all", "any", "anyfav", "images", "fav", "favourites", "favorites", "banned", "live", "livefav", "live wallpapers", "live favourites", "live favorites"}
 
 // CreateFolder adds an empty folder.
 func (c *Config) CreateFolder(name string) error {
@@ -241,9 +247,6 @@ func (c *Config) RenameFolder(from, to string) error {
 	if i < 0 {
 		return fmt.Errorf("no folder called %q", from)
 	}
-	if IsBuiltin(from) {
-		return fmt.Errorf("%s is built in and can't be renamed", c.Folders[i].Name)
-	}
 	to = strings.TrimSpace(to)
 	if err := validFolderName(to); err != nil {
 		return err
@@ -264,11 +267,8 @@ func (c *Config) DeleteFolder(name string) error {
 	if i < 0 {
 		return fmt.Errorf("no folder called %q", name)
 	}
-	if IsBuiltin(name) {
-		return fmt.Errorf("%s is built in and can't be deleted", c.Folders[i].Name)
-	}
 	if strings.EqualFold(c.Slideshow.Source, c.Folders[i].Name) {
-		c.Slideshow.Source = ""
+		c.Slideshow.Source = "any"
 	}
 	c.Folders = append(c.Folders[:i], c.Folders[i+1:]...)
 	return nil
@@ -373,7 +373,7 @@ type Frame struct {
 // WallhavenSync is the collection auto-download.
 type WallhavenSync struct {
 	Enabled    bool   `json:"enabled"`
-	Collection string `json:"collection,omitempty"` // default "Spanwall"
+	Collection string `json:"collection,omitempty"` // default "Snapmural"
 	LastRun    string `json:"lastRun,omitempty"`
 	LastResult string `json:"lastResult,omitempty"`
 }
@@ -384,8 +384,9 @@ type Slideshow struct {
 	IntervalMin int    `json:"intervalMin,omitempty"` // default 30
 	Order       string `json:"order,omitempty"`       // "shuffle" (default) or "name"
 	Mode        string `json:"mode,omitempty"`        // "span" (default), "groups" or "per-display"
-	// Source is the album shuffled: "" (all wallpapers), "fav"
-	// (favourites) or a folder name.
+	// Source is the album played: "any" (images and live wallpapers), "" (all
+	// images), "live", "anyfav", "fav", "livefav" (favourites of each kind)
+	// or a folder name.
 	Source string `json:"source,omitempty"`
 	// History holds recently shown image sets (newest last) for "previous"
 	// and so shuffle avoids repeats.
@@ -443,16 +444,22 @@ const fileName = "config.json"
 
 // New returns an empty config.
 func New() *Config {
-	c := &Config{Version: 1, ActiveLayout: "default", Layouts: map[string]*Layout{}, Displays: map[string]*DisplayOverride{}}
-	c.ensureFolders()
+	return &Config{Version: 1, ActiveLayout: "default", Layouts: map[string]*Layout{}, Displays: map[string]*DisplayOverride{}}
+}
+
+// Fresh is the config of somebody new.
+func Fresh() *Config {
+	c := New()
+	c.Starter = &Starter{}
+	c.Slideshow.Source = "any"
 	return c
 }
 
-// Load reads dir\config.json, or returns an empty config if there is none.
+// Load reads dir\config.json, or returns a new user's config if there is none.
 func Load(dir string) (*Config, error) {
 	b, err := os.ReadFile(filepath.Join(dir, fileName))
 	if errors.Is(err, os.ErrNotExist) {
-		return New(), nil
+		return Fresh(), nil
 	}
 	if err != nil {
 		return nil, err
@@ -470,7 +477,7 @@ func Load(dir string) (*Config, error) {
 	if c.ActiveLayout == "" {
 		c.ActiveLayout = "default"
 	}
-	c.ensureFolders()
+	c.dropDayNight()
 	return c, nil
 }
 

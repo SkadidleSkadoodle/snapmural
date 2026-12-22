@@ -35,7 +35,6 @@ var (
 	pDestroyWindow      = user32.NewProc("DestroyWindow")
 	pShowWindow         = user32.NewProc("ShowWindow")
 	pUpdateWindow       = user32.NewProc("UpdateWindow")
-	pInvalidateRect     = user32.NewProc("InvalidateRect")
 	pBeginPaint         = user32.NewProc("BeginPaint")
 	pEndPaint           = user32.NewProc("EndPaint")
 	pSetCursor          = user32.NewProc("SetCursor")
@@ -55,7 +54,6 @@ const (
 	wmHotkey     = 0x0312
 	wmApp        = 0x8000
 	wmStop       = wmApp + 1
-	wmRepaint    = wmApp + 2
 
 	wsPopup        = 0x80000000
 	wsExTopmost    = 0x00000008
@@ -135,7 +133,7 @@ type bitmapInfo struct {
 var (
 	classOnce sync.Once
 	classErr  error
-	className = windows.StringToUTF16Ptr("SpanwallCurtain")
+	className = windows.StringToUTF16Ptr("SnapmuralCurtain")
 	curMu     sync.Mutex
 	cur       *Curtain // the one on screen (the window procedure needs it)
 )
@@ -190,19 +188,6 @@ func toBGRA(img *image.RGBA) []byte {
 		}
 	}
 	return out
-}
-
-// Update swaps picture i for one of the same size.
-func (c *Curtain) Update(i int, img *image.RGBA) {
-	b := img.Bounds()
-	if i < 0 || i >= len(c.panes) || b.Dx() != c.panes[i].w || b.Dy() != c.panes[i].h {
-		return
-	}
-	px := toBGRA(img)
-	c.mu.Lock()
-	c.panes[i].bgra = px
-	c.mu.Unlock()
-	pPostThreadMessageW.Call(uintptr(c.thread), wmRepaint, uintptr(i), 0)
 }
 
 // Closed reports whether the pictures are gone.
@@ -291,8 +276,6 @@ loop:
 				break loop
 			case wmStop:
 				break loop
-			case wmRepaint:
-				pInvalidateRect.Call(c.panes[m.WParam].hwnd, 0, 0)
 			}
 			continue
 		}

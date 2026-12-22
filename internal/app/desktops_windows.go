@@ -11,11 +11,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vdesk"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vdesk"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallpaper"
 )
 
 // Section picks one vertical strip of an image (panorama mode).
@@ -144,7 +145,12 @@ func (s *Session) ensureCached(req ApplyRequest) (files []string, cached bool, e
 				return nil, false, e
 			}
 		}
-		pruneCache(dir, 60)
+		// Enough for every desktop with its own picture and a few recent ones.
+		PruneCache(dir, max(4, len(s.Cfg.Desktops.Assign)+2)*len(s.Monitors), s.inUse())
+	} else {
+		for _, f := range files {
+			os.Chtimes(f, time.Time{}, time.Now()) // the newest are kept
+		}
 	}
 	return files, have, nil
 }
@@ -163,8 +169,9 @@ func (s *Session) SetDesktops(d config.Desktops) error {
 	return s.Save()
 }
 
-// pruneCache keeps the newest max files in dir.
-func pruneCache(dir string, max int) {
+// PruneCache keeps the newest max files in dir, and any in inUse (lower-case
+// paths): Windows shows a black screen when the file behind it goes.
+func PruneCache(dir string, max int, inUse map[string]bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) <= max {
 		return
@@ -181,6 +188,8 @@ func pruneCache(dir string, max int) {
 	}
 	sort.Slice(fs, func(i, j int) bool { return fs[i].t > fs[j].t })
 	for _, x := range fs[max:] {
-		os.Remove(filepath.Join(dir, x.name))
+		if p := filepath.Join(dir, x.name); !inUse[strings.ToLower(p)] {
+			os.Remove(p)
+		}
 	}
 }

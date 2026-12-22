@@ -27,7 +27,6 @@ function initPhoto() {
 }
 
 async function openPhoto() {
-  $("#welcome").classList.add("hidden");
   $("#photoPanel").classList.remove("hidden");
   PH.key = "";
   if (!PH.result && S.status && S.status.proposal) { try { PH.result = (await api("/api/align")).proposal; } catch { /* start fresh */ } }
@@ -74,8 +73,8 @@ function renderPhoto() {
         <div><h3>Scan this with your phone's camera</h3>
           <p class="muted">Open the page it finds. The dots come up on all your screens, and the page takes the photo.</p>
           ${a.length > 1 ? `<div class="seg" role="group" aria-label="How the phone is connected">${a.map((x, i) => `<button data-photo="net" data-n="${i}" class="${i === n ? "on" : ""}" aria-pressed="${i === n}">${esc(x.label)}</button>`).join("")}</div>` : ""}
-          ${PH.firewall === "block" ? `<p class="bad">Windows Firewall is set to block Spanwall, so the phone can't get through. Allow it under "Allow an app through firewall", or use the dots only.</p>`
-            : PH.firewall === "" ? `<p class="bad">Windows may ask whether Spanwall can use the network. Choose Allow, or the phone can't get through.</p>` : ""}
+          ${PH.firewall === "block" ? `<p class="bad">Windows Firewall is set to block Snapmural, so the phone can't get through. Allow it under "Allow an app through firewall", or use the dots only.</p>`
+            : PH.firewall === "" ? `<p class="bad">Windows may ask whether Snapmural can use the network. Choose Allow, or the phone can't get through.</p>` : ""}
         </div></div>
       <details><summary>The page doesn't open on my phone</summary>
         <p class="muted">The phone has to be on the same Wi-Fi as this computer. Guest and campus networks often keep devices apart: ${a.length > 1 ? "pick the other connection above" : "a Tailscale connection gets around that"}, or go back and show the dots only.</p>

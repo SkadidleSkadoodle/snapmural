@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/curtain"
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/curtain"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // An overlay is something temporary on the screens. Identify cards and the
@@ -159,7 +159,13 @@ func (s *Server) endOverlay(restore bool) {
 		return
 	}
 	if restore {
-		s.session(func(sess *app.Session) (any, error) { return nil, sess.RestoreWallpaper(st.saved) })
+		s.session(func(sess *app.Session) (any, error) {
+			err := sess.RestoreWallpaper(st.saved)
+			if err == nil {
+				sess.ClearOverlayFiles()
+			}
+			return nil, err
+		})
 	}
 	s.liveSend("show")
 	s.events.publish("overlay")

@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // MonitorPlacement is one row of a layout listing.
@@ -47,8 +47,9 @@ func (s *Session) Layout(name string) LayoutInfo {
 	info := LayoutInfo{Name: name, Active: s.Cfg.ActiveLayout, Saved: s.Cfg.LayoutNames(), Note: l.Note,
 		Units: "mm on the desk; x grows right, y grows down; position = top-left of the visible area"}
 	ds := s.Geometry()
+	ps, known := s.placements(l.Placements)
 	for i, m := range s.Monitors {
-		p, ok := l.Placements[m.ID]
+		p, ok := ps[i], known[i]
 		info.Monitors = append(info.Monitors, MonitorPlacement{Number: i + 1, ID: m.ID, Name: m.Name, Placed: ok,
 			XMM: p.XMM, YMM: p.YMM, Scale: p.S(), WidthMM: ds[i].WidthMM, HeightMM: ds[i].HeightMM, Quad: p.Quad, Mesh: p.Mesh, MeshNX: p.MeshNX, MeshNY: p.MeshNY})
 	}

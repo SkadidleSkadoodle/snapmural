@@ -18,8 +18,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/render"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/render"
 )
 
 var (
@@ -45,6 +45,10 @@ func setLookResult(s string) {
 func (s *Session) syncLook(slices []*image.RGBA, files []string) {
 	opt := s.Cfg.Sync
 	if !opt.Accent && !opt.LockScreen {
+		return
+	}
+	if paths.Trial() {
+		setLookResult("not changed during a new-user test")
 		return
 	}
 	// Analyse small copies now (the slices are reused after Apply returns).
@@ -155,7 +159,7 @@ $op = ($m | ? { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation` +
 $act = ($m | ? { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
 [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
 [Windows.System.UserProfile.LockScreen,Windows.System.UserProfile,ContentType=WindowsRuntime] | Out-Null
-$t = $op.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:SPANWALL_LOCK)))
+$t = $op.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:SNAPMURAL_LOCK)))
 $t.Wait(-1) | Out-Null
 $t2 = $act.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($t.Result)))
 $t2.Wait(-1) | Out-Null
@@ -182,7 +186,7 @@ func setLockScreen(img *image.RGBA) error {
 		return err
 	}
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", lockScript)
-	cmd.Env = append(os.Environ(), "SPANWALL_LOCK="+p)
+	cmd.Env = append(os.Environ(), "SNAPMURAL_LOCK="+p)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	done := make(chan error, 1)
 	var out []byte

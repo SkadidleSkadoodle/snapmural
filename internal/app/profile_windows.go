@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
 )
 
 // ProfileKey names the set of attached monitors: their IDs, sorted.

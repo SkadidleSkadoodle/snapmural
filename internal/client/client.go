@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
 )
 
 // Base is the background app's address.
-const Base = "http://127.0.0.1:47920"
+var Base = "http://" + paths.Addr()
 
 var (
 	fast = &http.Client{Timeout: 2 * time.Second}
@@ -20,7 +22,7 @@ var (
 )
 
 // ErrNotRunning means nothing answered on the port.
-var ErrNotRunning = errors.New("the Spanwall background app is not running")
+var ErrNotRunning = errors.New("the Snapmural background app is not running")
 
 // Running reports whether the background app answers.
 func Running() bool {
@@ -30,6 +32,13 @@ func Running() bool {
 	}
 	resp.Body.Close()
 	return resp.StatusCode == http.StatusOK
+}
+
+// OldApp reports whether it is the app from when it was called Spanwall that
+// answers on the port.
+func OldApp() bool {
+	var st struct{ App string }
+	return Get("/api/status", &st) == nil && st.App == ""
 }
 
 // Get calls GET path and decodes the JSON answer into out.

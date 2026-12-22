@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
 )
 
 // SlideshowCount is how many images one change needs in a mode.
@@ -29,7 +29,7 @@ func SlideshowCount(mode string, groups, monitors int) int {
 // exist; name order continues after the newest image last shown.
 //
 // weights (by name; nil = all equal) bias shuffle towards heavier images
-// and leave out any with weight 0 (banned, or the wrong time of day).
+// and leave out any with weight 0 (banned, or not in the album).
 func PickSlides(names []string, ss config.Slideshow, count int, back bool, rng *rand.Rand, weights map[string]float64) ([]string, [][]string, error) {
 	hist := ss.History
 	if back {
@@ -50,7 +50,7 @@ func PickSlides(names []string, ss config.Slideshow, count int, back bool, rng *
 		names = keep
 	}
 	if len(names) == 0 {
-		return nil, hist, fmt.Errorf("the wallpaper folder has no images to show (check banned images)")
+		return nil, hist, fmt.Errorf("there is nothing to show (check the wallpapers marked never to show)")
 	}
 	sorted := append([]string(nil), names...)
 	sort.Slice(sorted, func(i, j int) bool { return strings.ToLower(sorted[i]) < strings.ToLower(sorted[j]) })
@@ -119,55 +119,30 @@ func PickSlides(names []string, ss config.Slideshow, count int, back bool, rng *
 // Favourite images come up this many times as often in shuffle.
 const favouriteWeight = 3
 
-// SlideWeights rates every library image for the slideshow: banned images
-// get 0, favourites favouriteWeight, the rest 1. With a day/night period
-// ("day" or "night"), only images in the Day or Night folder count (unless
-// that folder has none of the library's images, then the period is
-// ignored).
-func SlideWeights(lib []LibraryImage, c *config.Config, period string) map[string]float64 {
+// SlideWeights rates wallpapers (image names, or "live:<scene>") for the
+// slideshow: banned ones get 0, favourites favouriteWeight, the rest 1.
+// Those outside the chosen album get 0.
+func SlideWeights(names []string, c *config.Config) map[string]float64 {
 	w := map[string]float64{}
-	for _, im := range lib {
-		switch c.Ratings[strings.ToLower(im.Name)] {
-		case "ban":
-			w[im.Name] = 0
-		case "fav":
-			w[im.Name] = favouriteWeight
+	src := c.Slideshow.Source
+	for _, n := range names {
+		rating := c.Ratings[strings.ToLower(n)]
+		in := true
+		switch src {
+		case "", "any", "live":
+		case "fav", "anyfav", "livefav":
+			in = rating == "fav"
 		default:
-			w[im.Name] = 1
+			in = c.InFolder(src, n)
 		}
-	}
-	folder := map[string]string{"day": "Day", "night": "Night"}[period]
-	if folder == "" {
-		// No day/night: shuffle the chosen album.
-		switch src := c.Slideshow.Source; src {
-		case "":
-		case "fav":
-			for _, im := range lib {
-				if c.Ratings[strings.ToLower(im.Name)] != "fav" {
-					w[im.Name] = 0
-				}
-			}
+		switch {
+		case !in || rating == "ban":
+			w[n] = 0
+		case rating == "fav":
+			w[n] = favouriteWeight
 		default:
-			for _, im := range lib {
-				if !c.InFolder(src, im.Name) {
-					w[im.Name] = 0
-				}
-			}
+			w[n] = 1
 		}
-		return w
 	}
-	timed := map[string]float64{}
-	any := false
-	for _, im := range lib {
-		v := 0.0
-		if c.InFolder(folder, im.Name) {
-			v = w[im.Name]
-		}
-		timed[im.Name] = v
-		any = any || v > 0
-	}
-	if !any {
-		return w
-	}
-	return timed
+	return w
 }

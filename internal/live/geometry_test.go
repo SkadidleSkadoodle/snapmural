@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 func TestBuildPlain(t *testing.T) {

@@ -12,90 +12,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+	"sync"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/live"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/web"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/live"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
 )
 
-// Live scenes in the library: ratings (fav, ban) under "live:<name>" in the
-// config's ratings, snapshot pictures made by the editor, and the "live"
-// and "livefav" slideshow albums, which step through scenes instead of still
-// images (every scene, or only the starred ones).
+// Live scenes in the library: ratings (fav, ban) and folders hold them as
+// "live:<name>", next to the images, and the editor makes their snapshots.
 
-func liveKey(name string) string { return "live:" + name }
+const livePrefix = "live:"
 
-// liveSource reports whether a slideshow album plays live scenes.
-func liveSource(src string) bool { return src == "live" || src == "livefav" }
-
-// liveAlbum reports whether the slideshow plays live scenes.
-func (s *Server) liveAlbum() bool {
-	v, _ := s.session(func(sess *app.Session) (any, error) { return liveSource(sess.Cfg.Slideshow.Source), nil })
-	on, _ := v.(bool)
-	return on
-}
-
-// liveStep shows the next (or previous) scene of the live album.
-func (s *Server) liveStep(back bool) (any, error) {
-	v, err := s.session(func(sess *app.Session) (any, error) {
-		ss := sess.Cfg.Slideshow
-		favOnly := ss.Source == "livefav"
-		var names []string
-		weights := map[string]float64{}
-		for _, si := range live.List(web.FS(), scenesDir()) {
-			rating := sess.Cfg.Ratings[liveKey(si.Name)]
-			if favOnly && rating != "fav" {
-				continue
-			}
-			names = append(names, si.Name)
-			switch rating {
-			case "ban":
-				weights[si.Name] = 0
-			case "fav":
-				weights[si.Name] = 3
-			default:
-				weights[si.Name] = 1
-			}
-		}
-		if favOnly && len(names) == 0 && !back {
-			return nil, errors.New("the Live favourites album has nothing to show yet: star a live wallpaper")
-		}
-		if !back && len(ss.History) == 0 && sess.Cfg.Live.Enabled {
-			ss.History = [][]string{{sess.Cfg.Live.SceneName()}}
-		}
-		pick, hist, err := app.PickSlides(names, ss, 1, back, rng, weights)
-		if err != nil {
-			return nil, err
-		}
-		if len(pick) == 0 || !live.ValidName(pick[0]) {
-			return nil, errors.New("the slideshow history has no scene to go back to")
-		}
-		l := &sess.Cfg.Live
-		l.Scene, l.Enabled = pick[0], true
-		sess.Cfg.Slideshow.History = hist
-		if sess.Cfg.Slideshow.Enabled {
-			sess.Cfg.Slideshow.Next = time.Now().Add(interval(ss)).Format(time.RFC3339)
-		}
-		return map[string]any{"scene": pick[0]}, sess.Save()
-	})
-	if err == nil {
-		s.liveSync()
-		s.liveSend("reload")
-		s.live.mu.Lock()
-		s.live.watchVer = ""
-		s.live.mu.Unlock()
-		s.events.publish("live")
-	}
-	s.changed("slideshow", err)
-	return v, err
-}
+func liveKey(name string) string { return livePrefix + name }
 
 func (s *Server) liveRate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name   string `json:"name"`
-		Rating string `json:"rating"` // fav, ban or none
+		Rating string `json:"rating"` // fav, ban or none; empty leaves it
+		Folder string `json:"folder"` // a library folder
+		In     bool   `json:"in"`     // with folder: put it in (true) or take it out
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, nil, err)
@@ -105,7 +41,7 @@ func (s *Server) liveRate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, nil, fmt.Errorf("bad scene name %q", req.Name))
 		return
 	}
-	if req.Rating != "fav" && req.Rating != "ban" && req.Rating != "none" {
+	if req.Rating != "" && req.Rating != "fav" && req.Rating != "ban" && req.Rating != "none" {
 		writeJSON(w, nil, errors.New("rating is fav, ban or none"))
 		return
 	}
@@ -114,12 +50,22 @@ func (s *Server) liveRate(w http.ResponseWriter, r *http.Request) {
 		if c.Ratings == nil {
 			c.Ratings = map[string]string{}
 		}
-		if req.Rating == "none" {
+		switch req.Rating {
+		case "":
+		case "none":
 			delete(c.Ratings, liveKey(req.Name))
-		} else {
+		default:
 			c.Ratings[liveKey(req.Name)] = req.Rating
 		}
-		return map[string]any{"name": req.Name, "rating": req.Rating}, sess.Save()
+		if req.Folder != "" {
+			if err := c.SetInFolder(req.Folder, liveKey(req.Name), req.In); err != nil {
+				return nil, err
+			}
+		}
+		if req.Rating == "fav" || req.Folder != "" && req.In {
+			keepStarterScene(c, req.Name)
+		}
+		return map[string]any{"name": req.Name, "rating": c.Ratings[liveKey(req.Name)], "folders": c.FoldersOf(liveKey(req.Name))}, sess.Save()
 	})
 	s.changed("live", err)
 	writeJSON(w, v, err)
@@ -152,9 +98,17 @@ func thumbFile(r *http.Request) (string, bool) {
 	return name, true
 }
 
+// thumbVers is the scene version each snapshot was made of, as in its .ver
+// file: only this program writes those, so each is read once.
+var thumbVers sync.Map
+
 func thumbFresh(name, ver string) bool {
-	b, err := os.ReadFile(filepath.Join(thumbDir(), name+".ver"))
-	return err == nil && string(b) == ver
+	v, ok := thumbVers.Load(name)
+	if !ok {
+		b, _ := os.ReadFile(filepath.Join(thumbDir(), name+".ver"))
+		v, _ = thumbVers.LoadOrStore(name, string(b))
+	}
+	return v == ver
 }
 
 func (s *Server) getLiveThumb(w http.ResponseWriter, r *http.Request) {
@@ -194,5 +148,6 @@ func (s *Server) setLiveThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	os.WriteFile(filepath.Join(dir, name+".ver"), []byte(ver), 0o644)
+	thumbVers.Store(name, ver)
 	writeJSON(w, map[string]any{"name": name, "saved": true}, nil)
 }

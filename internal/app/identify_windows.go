@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/pattern"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/pattern"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallpaper"
 )
 
 // Saved is enough to put the wallpaper back exactly as it was.
@@ -60,6 +60,16 @@ func (s *Session) ShowIdentify() (Saved, error) {
 	return saved, nil
 }
 
+// ClearOverlayFiles deletes the pictures of identify cards and calibration
+// patterns that are no longer on a screen.
+func (s *Session) ClearOverlayFiles() {
+	for _, sub := range []string{"identify", "calibrate"} {
+		if dir, err := paths.CacheDir(sub); err == nil {
+			PruneCache(dir, 0, s.inUse())
+		}
+	}
+}
+
 // ShowIdentifyCards puts a numbered card on each monitor (no saving).
 func (s *Session) ShowIdentifyCards() (int, error) {
 	if len(s.Monitors) == 0 {
@@ -75,7 +85,7 @@ func (s *Session) ShowIdentifyCards() (int, error) {
 		img := pattern.Identify(m.ResW, m.ResH, i+1, strings.ToUpper(m.Name), []string{
 			m.ID,
 			fmt.Sprintf("%d x %d px  |  %.0f x %.0f mm  |  %.1f PPI", m.ResW, m.ResH, m.WidthMM, m.HeightMM, m.PPI),
-			fmt.Sprintf("Windows puts it at %d, %d (Spanwall ignores this)", m.DesktopX, m.DesktopY),
+			fmt.Sprintf("Windows puts it at %d, %d (Snapmural ignores this)", m.DesktopX, m.DesktopY),
 		})
 		files[i] = filepath.Join(dir, fmt.Sprintf("identify-%s-%d.png", stamp, i+1))
 		if err := WritePNG(files[i], img); err != nil {

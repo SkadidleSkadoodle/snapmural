@@ -20,15 +20,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/imageio"
-	"github.com/SkadidleSkadoodle/spanwall/internal/live"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/web"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/imageio"
+	"github.com/SkadidleSkadoodle/snapmural/internal/live"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/web"
 )
 
-// The animated wallpaper runs in a child process (spanwall live-host) that
+// The animated wallpaper runs in a child process (snapmural live-host) that
 // owns a window behind the desktop icons. This file starts and supervises
 // it, and serves what its page asks for.
 
@@ -43,7 +43,10 @@ type liveState struct {
 	report   map[string]any
 	reportAt time.Time
 	lastLog  string
+	rules    config.LivePause
 	watchVer string // active scene's file version, for hot reload
+	paused   string // why the animation holds still, "" if it doesn't
+	resting  bool   // nobody can see the desktop (covered, locked, displays off): the page is stopped
 	scene    string // active scene (cached from the config by liveSync)
 }
 
@@ -59,12 +62,13 @@ func scenesDir() string {
 func (s *Server) liveSync() {
 	var on bool
 	var scene string
+	var rules config.LivePause
 	s.session(func(sess *app.Session) (any, error) {
-		on, scene = sess.Cfg.Live.Enabled, sess.Cfg.Live.SceneName()
+		on, scene, rules = sess.Cfg.Live.Enabled, sess.Cfg.Live.SceneName(), sess.Cfg.Live.Pause
 		return nil, nil
 	})
 	s.live.mu.Lock()
-	s.live.want, s.live.scene = on, scene
+	s.live.want, s.live.scene, s.live.rules = on, scene, rules
 	running := s.live.cmd != nil
 	s.live.mu.Unlock()
 	switch {
@@ -98,7 +102,10 @@ func (s *Server) liveStart() {
 		s.log.Printf("live: starting the host: %v", err)
 		return
 	}
-	s.live.cmd, s.live.stdin, s.live.started = cmd, in, time.Now()
+	s.live.cmd, s.live.stdin, s.live.started, s.live.paused, s.live.resting = cmd, in, time.Now(), "", false
+	if b, err := json.Marshal(s.live.rules); err == nil {
+		fmt.Fprintln(in, "rules "+string(b))
+	}
 	if s.live.hidden {
 		fmt.Fprintln(in, "hide")
 	}
@@ -108,8 +115,18 @@ func (s *Server) liveStart() {
 		for sc.Scan() {
 			line := sc.Text()
 			s.log.Print(line)
+			if _, why, ok := strings.Cut(line, "paused: "); ok {
+				s.live.mu.Lock()
+				s.live.paused = why
+				s.live.mu.Unlock()
+				s.events.publish("live")
+				continue
+			}
 			s.live.mu.Lock()
 			s.live.lastLog = line
+			if _, v, ok := strings.Cut(line, "visible: "); ok { // "live-host: visible: false (why)"
+				s.live.resting = strings.HasPrefix(v, "false")
+			}
 			s.live.mu.Unlock()
 		}
 	}()
@@ -234,13 +251,7 @@ func (s *Server) liveWatch() {
 }
 
 // sceneVersion changes when the scene's file, or its converted clip, does.
-func sceneVersion(name string) string {
-	_, v, _ := live.Open(web.FS(), scenesDir(), name+".js")
-	if fi, err := os.Stat(filepath.Join(scenesDir(), name+".clip.json")); err == nil {
-		v += fmt.Sprint(".", fi.ModTime().UnixMilli())
-	}
-	return v
-}
+func sceneVersion(name string) string { return live.Version(web.FS(), scenesDir(), name) }
 
 // liveOff turns the animation off because a still wallpaper was chosen.
 func (s *Server) liveOff(sess *app.Session) error {
@@ -301,22 +312,26 @@ func (s *Server) liveInfo(sess *app.Session) map[string]any {
 	if running {
 		pid = s.live.cmd.Process.Pid
 	}
-	lastLog := s.live.lastLog
+	lastLog, paused := s.live.lastLog, s.live.paused
 	s.live.mu.Unlock()
 	var scenes []map[string]any
 	for _, si := range live.List(web.FS(), scenesDir()) {
-		ver := sceneVersion(si.Name)
+		library, starter := si.User || sess.Cfg.SceneInLibrary(si.Name), inStarter(sess.Cfg, si.Name)
+		if !library && !starter && si.Name != l.SceneName() {
+			continue
+		}
+		ver := si.Version
 		wver := worldVersion(ver, l.CharMM)
 		_, framed := l.Frames[si.Name]
 		scenes = append(scenes, map[string]any{"name": si.Name, "title": si.Title, "description": si.Description, "builtin": si.Builtin,
 			"user": si.User, "rating": sess.Cfg.Ratings[liveKey(si.Name)], "version": ver, "thumb": thumbFresh(si.Name, ver),
 			"worldVersion": wver, "worldThumb": thumbFresh(si.Name+".world", wver), "fps": si.FPS, "charMM": si.CharMM, "framed": framed,
-			"file": si.Name + ".js"})
+			"file": si.Name + ".js", "video": si.Video != "", "imported": live.Imported(scenesDir(), si.Name),
+			"library": library, "starter": starterRank(sess.Cfg, si.Name), "folders": sess.Cfg.FoldersOf(liveKey(si.Name)), "modified": si.Modified})
 	}
 	out := map[string]any{"enabled": l.Enabled, "scene": l.SceneName(), "fps": l.FPS, "charMM": l.CharMM, "font": l.Font,
-		"running": running, "pid": pid, "scenes": scenes, "scenesDir": scenesDir(), "lastLog": lastLog,
-		"album": liveSource(sess.Cfg.Slideshow.Source), "params": l.Params, "schedule": l.Schedule, "period": modePeriod(sess.Cfg, time.Now()),
-		"periodMode": scheduleMode(sess.Cfg)}
+		"running": running, "pid": pid, "paused": paused, "pause": l.Pause, "scenes": scenes, "scenesDir": scenesDir(), "lastLog": lastLog,
+		"params": l.Params}
 	if rep != nil && time.Since(at) < time.Minute {
 		out["page"] = rep
 	}
@@ -335,8 +350,6 @@ func (s *Server) setLive(w http.ResponseWriter, r *http.Request) {
 		FPS     *int     `json:"fps"`
 		CharMM  *float64 `json:"charMM"`
 		Font    *string  `json:"font"`
-		// Schedule: day and night scenes
-		Schedule *config.LiveSchedule `json:"schedule"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, nil, err)
@@ -362,14 +375,6 @@ func (s *Server) setLive(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Font != nil {
 			l.Font = strings.TrimSpace(*req.Font)
-		}
-		if sc := req.Schedule; sc != nil {
-			for _, n := range []string{sc.Day, sc.Night} {
-				if n != "" && !live.ValidName(n) {
-					return nil, fmt.Errorf("no scene %q", n)
-				}
-			}
-			l.Schedule = *sc
 		}
 		if req.Enabled != nil {
 			l.Enabled = *req.Enabled
@@ -404,15 +409,19 @@ func (s *Server) liveRuntime(w http.ResponseWriter, r *http.Request) {
 		if _, _, err := live.Open(web.FS(), scenesDir(), name+".js"); err != nil {
 			name = "plasma"
 		}
-		desk, err := liveDesk(sess)
+		desk, err := sceneDesk(sess, name)
 		if err != nil {
 			return nil, err
 		}
 		fr, _ := liveFrame(sess.Cfg.Live, name)
 		out := map[string]any{"scene": name, "version": sceneVersion(name), "fps": l.FPS, "charMM": l.CharMM, "font": l.Font, "desk": desk, "frame": fr,
 			"params": l.Params[name]}
-		if c := sess.Cfg.Schedule; c.Lat != 0 || c.Lon != 0 {
-			out["location"] = map[string]float64{"lat": c.Lat, "lon": c.Lon} // the day and night location, for weather scenes
+		if live.Imported(scenesDir(), name) {
+			s.boxRuntime(out, name, &desk)
+			return out, nil
+		}
+		if c := sess.Cfg.Location; c.Lat != 0 || c.Lon != 0 {
+			out["location"] = map[string]float64{"lat": c.Lat, "lon": c.Lon} // for weather scenes
 		}
 		return out, nil
 	})
@@ -452,7 +461,26 @@ func liveFrame(l config.Live, name string) (config.LiveFrame, bool) {
 	if f, ok := l.Frames[name]; ok && f.Zoom > 0 {
 		return f, true
 	}
-	return config.LiveFrame{Zoom: live.WorldScale}, false
+	return config.LiveFrame{Zoom: defaultZoom(name)}, false
+}
+
+// A video's canvas is the video itself, shown to cover the monitors; other
+// scenes have a canvas bigger than the desk.
+func defaultZoom(name string) float64 {
+	if live.Describe(web.FS(), scenesDir(), name).Video != "" {
+		return 1
+	}
+	return live.WorldScale
+}
+
+// sceneDesk is the desk with the canvas a scene draws on.
+func sceneDesk(sess *app.Session, name string) (live.Desk, error) {
+	desk, err := liveDesk(sess)
+	if si := live.Describe(web.FS(), scenesDir(), name); err == nil && si.Video != "" && si.Size[0] > 0 && si.Size[1] > 0 {
+		k := max(desk.Box[2]/float64(si.Size[0]), desk.Box[3]/float64(si.Size[1]))
+		desk.World[0], desk.World[1] = float64(si.Size[0])*k, float64(si.Size[1])*k
+	}
+	return desk, err
 }
 
 func (s *Server) getLiveFrame(w http.ResponseWriter, r *http.Request) {
@@ -464,13 +492,13 @@ func (s *Server) getLiveFrame(w http.ResponseWriter, r *http.Request) {
 		if !live.ValidName(name) {
 			return nil, fmt.Errorf("bad scene name %q", name)
 		}
-		desk, err := liveDesk(sess)
+		desk, err := sceneDesk(sess, name)
 		if err != nil {
 			return nil, err
 		}
 		fr, saved := liveFrame(sess.Cfg.Live, name)
 		return map[string]any{"scene": name, "width": desk.World[0], "height": desk.World[1], "box": desk.Box, "frame": fr, "saved": saved,
-			"default": config.LiveFrame{Zoom: live.WorldScale}}, nil
+			"default": config.LiveFrame{Zoom: defaultZoom(name)}}, nil
 	})
 	writeJSON(w, v, err)
 }
@@ -557,7 +585,7 @@ func (s *Server) duplicateScene(w http.ResponseWriter, r *http.Request) {
 	if m := regexp.MustCompile(`(?m)^(\s*name:\s*")([^"]*)(")`).FindStringSubmatchIndex(code); m != nil {
 		code = code[:m[5]] + " (copy)" + code[m[5]:]
 	}
-	if err := live.Write(scenesDir(), name, code); err != nil {
+	if err := live.CopyScene(scenesDir(), req.From, name, code); err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
@@ -709,6 +737,9 @@ func (s *Server) deleteScene(w http.ResponseWriter, r *http.Request) {
 		for _, f := range []string{".png", ".ver", ".world.png", ".world.ver"} {
 			os.Remove(filepath.Join(d, req.Name+f))
 		}
+		for _, n := range []string{req.Name, req.Name + ".world"} {
+			thumbVers.Delete(n)
+		}
 	}
 	s.session(func(sess *app.Session) (any, error) {
 		l := &sess.Cfg.Live
@@ -719,11 +750,8 @@ func (s *Server) deleteScene(w http.ResponseWriter, r *http.Request) {
 			if l.Scene == req.Name {
 				l.Scene = ""
 			}
-			if l.Schedule.Day == req.Name {
-				l.Schedule.Day = ""
-			}
-			if l.Schedule.Night == req.Name {
-				l.Schedule.Night = ""
+			for _, f := range sess.Cfg.Folders {
+				sess.Cfg.SetInFolder(f.Name, liveKey(req.Name), false)
 			}
 		}
 		return nil, sess.Save()
@@ -750,21 +778,28 @@ func (s *Server) afterSceneWrite(name string, activate bool) {
 
 var videoExt = map[string]bool{".mp4": true, ".webm": true, ".mkv": true, ".mov": true, ".avi": true, ".m4v": true}
 
+type convertRequest struct {
+	Path     string           `json:"path"`
+	Name     string           `json:"name"`
+	Cols     int              `json:"cols"`
+	Mono     bool             `json:"mono"`
+	FPS      float64          `json:"fps"`     // videos: frames per second to take (default 15)
+	Seconds  float64          `json:"seconds"` // videos: how much to take (default 20)
+	Activate bool             `json:"activate"`
+	Opts     live.ClipOptions `json:"options"`
+}
+
 func (s *Server) liveConvert(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Path     string           `json:"path"`
-		Name     string           `json:"name"`
-		Cols     int              `json:"cols"`
-		Mono     bool             `json:"mono"`
-		FPS      float64          `json:"fps"`     // videos: frames per second to take (default 15)
-		Seconds  float64          `json:"seconds"` // videos: how much to take (default 20)
-		Activate bool             `json:"activate"`
-		Opts     live.ClipOptions `json:"options"`
-	}
+	var req convertRequest
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, nil, err)
 		return
 	}
+	res, err := s.convertScene(req)
+	writeJSON(w, res, err)
+}
+
+func (s *Server) convertScene(req convertRequest) (map[string]any, error) {
 	req.Name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.Name)), ".js")
 	if req.Name == "" {
 		base := strings.ToLower(strings.TrimSuffix(filepath.Base(req.Path), filepath.Ext(req.Path)))
@@ -779,29 +814,25 @@ func (s *Server) liveConvert(w http.ResponseWriter, r *http.Request) {
 		req.Name = strings.Trim(b.String(), "-_")
 	}
 	if !live.ValidName(req.Name) {
-		writeJSON(w, nil, fmt.Errorf("give the scene a name: lower-case letters, digits, - and _"))
-		return
+		return nil, errors.New("give the scene a name: lower-case letters, digits, - and _")
 	}
 	if req.Cols <= 0 {
 		req.Cols = 240
 	}
 	frames, delays, err := loadFrames(req.Path, req.FPS, req.Seconds, req.Cols)
 	if err != nil {
-		writeJSON(w, nil, err)
-		return
+		return nil, err
 	}
 	clip, err := live.Convert(frames, delays, req.Cols, 0.55, !req.Mono)
 	if err != nil {
-		writeJSON(w, nil, err)
-		return
+		return nil, err
 	}
 	if err := live.WriteClip(scenesDir(), req.Name, clip, req.Opts); err != nil {
-		writeJSON(w, nil, err)
-		return
+		return nil, err
 	}
 	s.log.Printf("live: converted %s -> %s (%d frames, %dx%d)", req.Path, req.Name, len(clip.Frames), clip.Cols, clip.Rows)
 	s.afterSceneWrite(req.Name, req.Activate)
-	writeJSON(w, map[string]any{"scene": req.Name, "frames": len(clip.Frames), "cols": clip.Cols, "rows": clip.Rows}, nil)
+	return map[string]any{"scene": req.Name, "frames": len(clip.Frames), "cols": clip.Cols, "rows": clip.Rows}, nil
 }
 
 // loadFrames reads a GIF, a still image, or (with ffmpeg on the PATH) a video.
@@ -843,7 +874,7 @@ func videoFrames(p string, fps, seconds float64, cols int) ([]image.Image, []int
 	if seconds <= 0 {
 		seconds = 20
 	}
-	tmp, err := os.MkdirTemp("", "spanwall-frames-")
+	tmp, err := os.MkdirTemp("", "snapmural-frames-")
 	if err != nil {
 		return nil, nil, err
 	}

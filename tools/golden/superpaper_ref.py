@@ -2,7 +2,7 @@
 
 The functions below are copied from Superpaper 2.2.1
 (superpaper/wallpaper_processing.py, MIT, see NOTICE) with logging removed,
-so Spanwall's Go port can be checked against the original behaviour.
+so Snapmural's Go port can be checked against the original behaviour.
 
 Run from the repo root:
     python tools/golden/superpaper_ref.py
@@ -121,7 +121,7 @@ def test_image(w, h):
     return img.filter(ImageFilter.GaussianBlur(1.2))
 
 
-# Martin's setup at 1/8 scale: laptop 16" 2560x1600, Dell and Acer 34" 3440x1440.
+# An example desk at 1/8 scale: laptop 16" 2560x1600, Dell and Acer 34" 3440x1440.
 DISPLAYS = [
     {"id": "laptop", "resW": 320, "resH": 200, "widthMM": 344.6, "heightMM": 215.4},
     {"id": "dell", "resW": 430, "resH": 180, "widthMM": 797.2, "heightMM": 333.7},

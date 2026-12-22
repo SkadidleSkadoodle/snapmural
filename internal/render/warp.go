@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"sync"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // Mapper maps slice pixels to canvas pixels, for monitors with a
@@ -51,15 +51,10 @@ func (m *MeshWarp) Map(x, y float64) (float64, float64) {
 	return (x00*(1-fu)+x10*fu)*(1-fv) + (x01*(1-fu)+x11*fu)*fv, (y00*(1-fu)+y10*fu)*(1-fv) + (y01*(1-fu)+y11*fu)*fv
 }
 
-// SlicesWarp is Slices, except that displays with a non-nil warp are
-// rendered through it instead of their rectangular crop. The crops still
-// set the canvas size, so they must cover the warped shapes.
-func SlicesWarp(src image.Image, ds []geometry.Display, crops []geometry.Rect, warps []Mapper) ([]*image.RGBA, error) {
-	return SlicesFramed(src, ds, crops, warps, Frame{})
-}
-
-// SlicesFramed is SlicesWarp with the image zoomed and moved on the canvas
-// (fr). Parts of a slice the moved image doesn't cover are black.
+// SlicesFramed is Slices, except that displays with a non-nil warp are
+// rendered through it instead of their rectangular crop (the crops still set
+// the canvas size, so they must cover the warped shapes), and with the image
+// zoomed and moved on the canvas (fr). What it doesn't cover is black.
 func SlicesFramed(src image.Image, ds []geometry.Display, crops []geometry.Rect, warps []Mapper, fr Frame) ([]*image.RGBA, error) {
 	if warps == nil {
 		warps = make([]Mapper, len(ds))

@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"image"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +14,8 @@ import (
 
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"
+
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
 )
 
 // Version is set by main.
@@ -34,6 +38,9 @@ var imageExt = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp
 // headers, so it is fast even for large folders.
 func Library(dir string) ([]LibraryImage, error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil // not made yet, or on a drive that is away
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +72,17 @@ func Library(dir string) ([]LibraryImage, error) {
 
 // DefaultWallpaperDir is used until the config names one.
 func DefaultWallpaperDir() string {
+	if paths.Trial() { // a new user has no wallpapers of their own yet
+		if root, err := paths.Root(); err == nil {
+			return filepath.Join(root, "Pictures", "Wallpapers")
+		}
+	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Pictures", "Wallpapers")
+	dir := filepath.Join(home, "Pictures", "Wallpapers")
+	if _, err := os.Stat(dir); err != nil {
+		if p := picturesDir(); p != "" { // OneDrive moves Pictures elsewhere
+			return filepath.Join(p, "Wallpapers")
+		}
+	}
+	return dir
 }

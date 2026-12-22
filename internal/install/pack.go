@@ -1,4 +1,4 @@
-// Package install packs the Claude Desktop extension and installs Spanwall
+// Package install packs the Claude Desktop extension and installs Snapmural
 // for the current user.
 package install
 
@@ -6,14 +6,16 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/mcpserver"
+	"github.com/SkadidleSkadoodle/snapmural/internal/mcpserver"
+	"github.com/SkadidleSkadoodle/snapmural/internal/tray"
 )
 
-// PackExtension writes Spanwall.mcpb into dir. The extension runs mcpExe
+// PackExtension writes Snapmural.mcpb into dir. The extension runs mcpExe
 // (an absolute path, outside Claude's package folders, so the background
 // app it starts can share files with it).
 func PackExtension(dir, mcpExe, version string) (string, error) {
@@ -23,23 +25,24 @@ func PackExtension(dir, mcpExe, version string) (string, error) {
 	}
 	manifest := map[string]any{
 		"manifest_version": "0.3",
-		"name":             "spanwall",
-		"display_name":     "Spanwall",
+		"name":             "snapmural",
+		"display_name":     "Snapmural",
 		"version":          version,
-		"description":      "Span one wallpaper across monitors by their real physical layout. Preview, set and align wallpapers from chat. Talks to the Spanwall background app at 127.0.0.1:47920.",
-		"author":           map[string]string{"name": "Spanwall contributors"},
-		"repository":       map[string]string{"type": "git", "url": "https://github.com/SkadidleSkadoodle/spanwall"},
+		"description":      "Span one wallpaper across monitors by their real physical layout. Preview, set and align wallpapers from chat. Talks to the Snapmural background app at 127.0.0.1:47920.",
+		"icon":             "icon.png",
+		"author":           map[string]string{"name": "Snapmural contributors"},
+		"repository":       map[string]string{"type": "git", "url": "https://github.com/SkadidleSkadoodle/snapmural"},
 		"server": map[string]any{
 			"type":        "binary",
-			"entry_point": "spanwall-mcp.exe",
+			"entry_point": "snapmural-mcp.exe",
 			"mcp_config":  map[string]any{"command": mcpExe, "args": []string{"mcp"}},
 		},
 		"tools":         tools,
 		"compatibility": map[string]any{"platforms": []string{"win32"}},
-		"keywords":      []string{"wallpaper", "multi-monitor", "spanwall"},
+		"keywords":      []string{"wallpaper", "multi-monitor", "snapmural"},
 		"license":       "MIT",
 	}
-	out := filepath.Join(dir, "Spanwall.mcpb")
+	out := filepath.Join(dir, "Snapmural.mcpb")
 	tmp := out + ".tmp"
 	f, err := os.Create(tmp)
 	if err != nil {
@@ -53,7 +56,12 @@ func PackExtension(dir, mcpExe, version string) (string, error) {
 		err = enc.Encode(manifest)
 	}
 	if err == nil {
-		err = addFile(zw, mcpExe, "spanwall-mcp.exe")
+		if w, err = zw.Create("icon.png"); err == nil {
+			err = png.Encode(w, tray.IconSize(256))
+		}
+	}
+	if err == nil {
+		err = addFile(zw, mcpExe, "snapmural-mcp.exe")
 	}
 	if cerr := zw.Close(); err == nil {
 		err = cerr

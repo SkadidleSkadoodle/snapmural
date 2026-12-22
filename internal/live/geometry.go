@@ -7,9 +7,9 @@ package live
 import (
 	"math"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/render"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vision"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/render"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vision"
 )
 
 // Monitor is one attached monitor: where Windows shows it (physical pixels,

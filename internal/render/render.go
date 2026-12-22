@@ -1,7 +1,7 @@
 // Package render cuts one source image into a slice per display.
 //
 // Superpaper first resizes the whole image to the canvas, crops it, then
-// resizes each crop to the display's native resolution. Spanwall maps each
+// resizes each crop to the display's native resolution. Snapmural maps each
 // display's crop straight back to the source image and resamples once, which
 // is sharper (one resample instead of two) and never allocates the full
 // canvas, which can be over 40 megapixels on mixed density setups.
@@ -17,7 +17,7 @@ import (
 	"golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // Lanczos3 matches the filter Superpaper uses (Pillow's LANCZOS).
@@ -73,16 +73,6 @@ func FillTransform(srcW, srcH, canvasW, canvasH int) (Fill, error) {
 		f.OffX = float64(pyRound(float64(newW-canvasW) / 2))
 	}
 	return f, nil
-}
-
-// SourceRect is the part of the source image a canvas crop shows.
-func (f Fill) SourceRect(c geometry.Rect) image.Rectangle {
-	return image.Rect(
-		int(math.Round((float64(c.L)+f.OffX)/f.SX)),
-		int(math.Round((float64(c.T)+f.OffY)/f.SY)),
-		int(math.Round((float64(c.R)+f.OffX)/f.SX)),
-		int(math.Round((float64(c.B)+f.OffY)/f.SY)),
-	)
 }
 
 // Slices renders one image per display at its native resolution.

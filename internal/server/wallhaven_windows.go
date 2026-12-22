@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vdesk"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallhaven"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vdesk"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallhaven"
 )
 
 var whRatios = []struct {
@@ -186,7 +186,7 @@ func (s *Server) wallhavenCollection(w http.ResponseWriter, r *http.Request) {
 
 func syncLabel(c *config.Config) string {
 	if c.WallhavenSync.Collection == "" {
-		return "Spanwall"
+		return "Snapmural"
 	}
 	return c.WallhavenSync.Collection
 }

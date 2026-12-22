@@ -7,7 +7,7 @@ import (
 
 	xdraw "golang.org/x/image/draw"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // Small returns src scaled so its long side is at most n pixels (never
@@ -23,20 +23,6 @@ func Small(src image.Image, n int) *image.RGBA {
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
 	xdraw.ApproxBiLinear.Scale(dst, dst.Rect, src, b, xdraw.Src, nil)
 	return dst
-}
-
-// MeanLuminance is the average perceived brightness, 0 (black) to 1.
-func MeanLuminance(img *image.RGBA) float64 {
-	var sum float64
-	n := 0
-	for i := 0; i+3 < len(img.Pix); i += 4 {
-		sum += 0.2126*float64(img.Pix[i]) + 0.7152*float64(img.Pix[i+1]) + 0.0722*float64(img.Pix[i+2])
-		n++
-	}
-	if n == 0 {
-		return 0
-	}
-	return sum / float64(n) / 255
 }
 
 // AccentColor picks a representative vivid colour: hues are binned and

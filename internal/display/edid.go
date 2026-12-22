@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// EDID holds the fields Spanwall uses from a monitor's EDID block.
+// EDID holds the fields Snapmural uses from a monitor's EDID block.
 type EDID struct {
 	Maker       string // 3 letter PnP ID, e.g. "DEL"
 	ProductCode uint16

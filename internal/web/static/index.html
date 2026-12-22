@@ -3,20 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Spanwall</title>
+<title>Snapmural</title>
 <link rel="stylesheet" href="app.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='5' width='5' height='4' rx='1' fill='%234c9aff'/%3E%3Crect x='7' y='3' width='8' height='5' rx='1' fill='%234c9aff'/%3E%3Crect x='7' y='9' width='8' height='5' rx='1' fill='%232ed3e6'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
 </head>
 <body>
+<div id="topBar" class="topbar hidden" role="status"></div>
 <header>
-  <div class="brand"><span class="logo"></span>Spanwall</div>
+  <div class="brand"><img class="logo" src="logo.svg" alt="">Snapmural</div>
   <nav>
     <button data-tab="layout" class="active">Layout</button>
     <button data-tab="library">Library</button>
     <button data-tab="wallhaven">Wallhaven</button>
-    <button data-tab="desktops">Desktops</button>
     <button data-tab="settings">Settings</button>
   </nav>
+  <span class="morewrap usewrap"><button id="usage" class="usage hidden" data-pop="usageMenu" aria-expanded="false" title="What your wallpaper uses of this PC. Click for details."></button>
+    <div id="usageMenu" class="popmenu hidden"></div></span>
   <div id="status" class="status">connecting…</div>
 </header>
 
@@ -66,19 +68,6 @@
     <div class="editor">
       <div id="canvasWrap" class="canvas-wrap">
         <svg id="canvas" xmlns="http://www.w3.org/2000/svg"></svg>
-        <div id="welcome" class="photo welcome hidden">
-          <div class="photo-head"><b>Welcome to Spanwall</b><button id="btnWelcomeClose" class="x" title="Close">×</button></div>
-          <p class="muted">Spanwall spans one wallpaper across your monitors by where they really are, measured in mm, not how Windows arranges them.</p>
-          <ol>
-            <li><b>Wallpaper folder:</b> <span id="wDir" class="muted"></span> <a href="#" data-goto="settings">change</a></li>
-            <li><b>Find your monitors:</b> <button id="wIdentify">Identify</button> shows a number on each screen.</li>
-            <li><b>Place them:</b> <button id="wPhoto" class="primary">Calibrate</button> (one phone photo is the most accurate),
-              or <button id="wWindows">start from Windows' arrangement</button> and drag them where they really are.</li>
-            <li><b>Pick a wallpaper:</b> <a href="#" data-goto="library">Library</a> or <a href="#" data-goto="wallhaven">Wallhaven</a>, then Apply.</li>
-            <li><b>Use it from Claude</b> (optional): <span id="wExt" class="muted"></span></li>
-          </ol>
-          <div class="row"><button id="btnWelcomeDone">Got it</button></div>
-        </div>
         <div id="photoPanel" class="photo hidden" role="dialog" aria-label="Calibration">
           <div class="photo-head"><b>Calibration</b><button id="btnPhotoClose" class="x" title="Close">×</button></div>
           <div id="photoBody"></div>
@@ -112,11 +101,10 @@
           <div class="nowline"><b id="slideInfo"></b><span id="slideHow"></span></div>
           <span class="morewrap"><button id="btnSlideMore" data-pop="slideMenu" aria-expanded="false">Slideshow options ▾</button>
             <div id="slideMenu" class="popmenu wide-pop hidden">
-              <label class="field">Play <select id="slideSource" title="Which album the slideshow plays"></select></label>
+              <label class="field">Play <select id="slideSource" title="Which wallpapers the slideshow plays"></select></label>
               <label class="field">Change every <select id="slideEvery" title="How often the wallpaper changes"></select>
                 <span id="everyCustom" class="everycustom hidden"><input id="everyNum" type="number" min="1" step="1" value="45" aria-label="How many"><select id="everyUnit" aria-label="Unit"><option value="1">min</option><option value="60">hours</option><option value="1440">days</option></select><button id="everySet" class="primary">Set</button><button id="everyCancel" title="Cancel">✕</button></span></label>
               <label class="opt"><span>Shuffle<small>Off plays by file name</small></span><input type="checkbox" role="switch" id="chkShuffle"></label>
-              <label class="opt"><span>Day and night<small id="dayNightInfo">Day folder by day, Night folder at night</small></span><input type="checkbox" role="switch" id="chkDayNight"></label>
               <div class="ph">Each change shows</div>
               <label><input type="radio" name="smode" value="span"> One image across all monitors</label>
               <label><input type="radio" name="smode" value="groups"> One image per span group</label>
@@ -128,7 +116,7 @@
           <span id="libFolderTools"></span>
           <span class="grow"></span>
           <input id="libFind" type="search" placeholder="Search" aria-label="Search this collection" spellcheck="false">
-          <button id="btnLiveMake" class="hidden" title="Turn a GIF, video or picture into ASCII art">+ From a GIF, video or picture</button>
+          <button id="btnLiveMake" title="A video plays across your screens. A GIF or picture becomes moving text art. A .snapmural file is a scene somebody shared.">+ Add a video, GIF or scene file</button>
           <button id="btnLibPull" title="Download anything new from your Wallhaven collection and the sources turned on in Settings">Get new wallpapers</button>
           <span class="morewrap"><button id="btnLibMore" class="ico" data-pop="libMenu" aria-expanded="false" title="More" aria-label="More">⋯</button>
             <div id="libMenu" class="popmenu hidden">
@@ -140,6 +128,7 @@
               <div class="ph">Folder on this PC</div><div id="libDir" class="pathline"></div>
             </div></span>
         </div>
+        <p id="libNote" class="libnote"></p>
         <div id="libGrid" class="grid"></div>
       </div>
     </div>
@@ -163,97 +152,174 @@
     <div class="row pad"><button id="whMore" class="hidden">Load more</button></div>
   </section>
 
-  <!-- DESKTOPS ----------------------------------------------------------- -->
-  <section id="tab-desktops" class="tab">
-    <div class="panel">
-      <h2>Virtual desktops</h2>
-      <p class="muted">Windows keeps one saved wallpaper per desktop and swaps it in when you switch, which would replace Spanwall's per-monitor slices. Spanwall clears those and applies each desktop's wallpaper itself.</p>
-      <div class="modes">
-        <label><input type="radio" name="dmode" value="same"> <b>Same on all desktops</b><span>One wallpaper everywhere. No work on switches.</span></label>
-        <label><input type="radio" name="dmode" value="individual"> <b>Individual</b><span>Pick a wallpaper per desktop. Unassigned desktops show the last applied one.</span></label>
-        <label><input type="radio" name="dmode" value="panorama"> <b>Panorama</b><span>One very wide image split across your desktops, left to right, so switching slides along it.</span></label>
-      </div>
-      <div id="desktopList"></div>
-      <div id="panoramaPick" class="hidden"><label class="field">Panorama image <select id="panoramaSelect"></select></label></div>
-      <div class="row"><button id="btnDesktopsSave" class="primary">Save desktop settings</button><span id="desktopsMsg" class="muted"></span></div>
-    </div>
-  </section>
-
-  <!-- SETTINGS ----------------------------------------------------------- -->
+  <!-- SETTINGS -----------------------------------------------------------
+       One page at a time (.setpage, picked on the left). Every setting is a
+       .srow: title, one line, control. data-more is the longer explanation;
+       settings-ui.js puts it behind an "i" button next to the title. -->
   <section id="tab-settings" class="tab">
     <div class="setwrap">
-      <div class="setnav" id="setNav" role="navigation" aria-label="Settings sections"></div>
+      <div class="setnav" id="setNav" role="navigation" aria-label="Settings pages"></div>
       <div class="setlist" id="setList">
-        <p class="setnote">Switches save as soon as you flip them. Text fields save when you press Save or Enter.</p>
 
-        <section class="setcard" id="set-wallpapers" data-title="Wallpapers"><h2>Wallpapers</h2>
-          <div class="fields" data-group="dir"><label for="inpDir">Wallpaper folder</label><input id="inpDir" class="wide" spellcheck="false"></div>
-          <div class="opt"><label for="chkSmart">Smart framing<small>Places each wallpaper so its subject lands on a screen, not on a bezel or gap. Images you have positioned yourself stay as you left them.</small></label><input type="checkbox" role="switch" id="chkSmart"></div></section>
+        <section class="setpage" id="set-general" data-title="General"><h2>General</h2>
+          <div class="setcard">
+            <div class="srow" data-more="Snapmural runs quietly in the background. It puts the right wallpaper back when you plug monitors in or out, runs the slideshow and plays live wallpapers. With this off, a still picture stays on your screens after a restart, but nothing changes or moves until you open Snapmural yourself.">
+              <div class="what"><label for="chkAutostart">Start Snapmural when I sign in</label><p>Keeps your wallpaper right without you thinking about it</p></div><input type="checkbox" role="switch" id="chkAutostart"></div>
+            <div class="srow" data-more="The small icon next to the clock. Left click opens this window. Right click has next and previous wallpaper, the slideshow, favourite, and quit. Without it Snapmural still works, and you open it from the Start menu.">
+              <div class="what"><label for="chkTray">Show the icon next to the clock</label><p>For quick actions without opening this window</p></div><input type="checkbox" role="switch" id="chkTray"></div>
+          </div></section>
 
-        <section class="setcard" id="set-daynight" data-title="Day and night"><h2>Day and night</h2>
-          <div class="opt"><label for="chkSched">Different wallpapers by day and by night<small>Shows the Day folder by day and the Night folder at night. Add wallpapers to them in the Library.</small></label><input type="checkbox" role="switch" id="chkSched"></div>
-          <div class="fields" data-group="sched"><label for="schedMode">Night starts</label><select id="schedMode"><option value="sun">at sunset, until sunrise</option><option value="theme">when Windows switches to dark mode</option></select>
-            <span id="sunPick" class="row"><input id="inpLat" class="short" placeholder="latitude" aria-label="Latitude" inputmode="decimal"><input id="inpLon" class="short" placeholder="longitude" aria-label="Longitude" inputmode="decimal"><button id="btnGeo" title="Ask this browser for your location">Use my location</button></span></div>
-          <p id="schedInfo" class="muted"></p></section>
+        <section class="setpage" id="set-wallpapers" data-title="Wallpapers"><h2>Wallpapers</h2>
+          <div class="setcard">
+            <div class="srow stack" data-group="dir" data-more="Every picture in this folder shows up in the Library, and downloads are saved here too. Folders inside it aren't searched. Choosing another folder doesn't move or delete anything: the Library just looks somewhere else.">
+              <div class="what"><label for="inpDir">My wallpaper folder</label><p>Where your pictures are on this PC</p></div>
+              <div class="ctl"><input id="inpDir" spellcheck="false"><button id="btnDirPick" type="button">Browse…</button></div></div>
+            <div class="srow" data-more="Across several monitors, the middle of a picture often falls on a bezel or in the gap between two screens. Smart framing looks for the most detailed part of each picture and shifts the picture so that part lands on a screen. A picture you positioned yourself in the Layout tab always stays the way you left it.">
+              <div class="what"><label for="chkSmart">Smart framing</label><p>Keeps the subject of a picture off the bezels</p></div><input type="checkbox" role="switch" id="chkSmart"></div>
+            <div class="srow" data-more="A few live wallpapers and pictures to try things out with. They aren't part of your library or the slideshow until you add them. Deleting the folder keeps everything you added from it, and you can bring it back here at any time.">
+              <div class="what"><span class="t">Starter folder</span><p id="starterInfo"></p></div><button id="btnStarter"></button></div>
+          </div>
+          <h3>Match Windows to the wallpaper</h3>
+          <div class="setcard">
+            <div class="srow" data-more="Windows uses the accent colour for buttons, highlights and, if you turned that on in Windows, the taskbar. Snapmural picks a strong colour from each new still picture and sets it. Turning this off leaves the last colour in place; you can change it in Windows under Personalisation, Colours.">
+              <div class="what"><label for="chkAccent">Accent colour</label><p>Takes the Windows accent colour from each new picture</p></div><input type="checkbox" role="switch" id="chkAccent"></div>
+            <div class="srow" data-more="The lock screen gets the part of the picture that is on your main monitor. If Windows Spotlight or a slideshow is set for the lock screen, this replaces it. Turning this off leaves the last picture there; you can change it in Windows under Personalisation, Lock screen.">
+              <div class="what"><label for="chkLock">Lock screen</label><p>Shows each new picture on the lock screen too</p></div><input type="checkbox" role="switch" id="chkLock"></div>
+            <p id="lookInfo" class="info"></p>
+          </div></section>
 
-        <section class="setcard" id="set-sources" data-title="Online sources"><h2>Online sources</h2>
-          <p class="muted">New images are downloaded into the wallpaper folder every 6 hours. Nothing is ever deleted, and only landscape images are kept.</p>
-          <div class="opt"><label for="srcBing">Bing image of the day<small>4K</small></label><input type="checkbox" role="switch" id="srcBing" data-src="bing"></div>
-          <div class="opt"><label for="srcWiki">Wikimedia Commons picture of the day</label><input type="checkbox" role="switch" id="srcWiki" data-src="wikimedia"></div>
-          <div class="opt"><label for="srcApod">NASA Astronomy Picture of the Day</label><input type="checkbox" role="switch" id="srcApod" data-src="apod"></div>
-          <div class="opt"><label for="srcReddit">Reddit, top of the week</label><input type="checkbox" role="switch" id="srcReddit" data-src="reddit"></div>
-          <div class="opt"><label for="srcUnsplash">Unsplash<small>Needs a free access key from unsplash.com/developers</small></label><input type="checkbox" role="switch" id="srcUnsplash" data-src="unsplash"></div>
-          <div class="fields" data-group="sources">
-            <label for="inpMinW">Smallest width to keep, px</label><input id="inpMinW" class="short" inputmode="numeric">
-            <label for="inpSubs">Subreddits</label><input id="inpSubs" spellcheck="false">
-            <label for="inpQuery">Unsplash photos of</label><input id="inpQuery" spellcheck="false">
-            <label for="inpUnsplashKey">Unsplash access key</label><input id="inpUnsplashKey" type="password" autocomplete="off">
-            <label for="inpNasaKey">NASA API key</label><input id="inpNasaKey" type="password" autocomplete="off"></div>
-          <div class="row"><button id="btnSrcNow">Check now</button><span id="srcInfo" class="muted"></span></div></section>
+        <section class="setpage" id="set-live" data-title="Live wallpapers"><h2>Live wallpapers</h2>
+          <p class="lead">When videos and moving scenes should hold still. Paused means a still picture that uses almost no power.</p>
+          <div class="setcard">
+            <div class="srow" data-more="These need no setting. A screen that a window covers completely isn't drawn at all. Everything stops during full-screen games, when the PC is locked and when the screens are off.">
+              <div class="what"><span class="t">Covered screens and games</span><p>Always pause by themselves</p></div><span class="always">Always on</span></div>
+            <div class="srow" data-more="Moving wallpapers use the graphics chip a little all the time, which shortens battery life on a laptop. With this on they stop as soon as you unplug the charger and carry on when you plug it back in.">
+              <div class="what"><label for="chkPauseBat">Pause on battery</label><p>Whenever the charger isn't plugged in</p></div><input type="checkbox" role="switch" id="chkPauseBat"></div>
+            <div class="srow" data-more="Windows turns battery saver (energy saver) on by itself when the battery gets low, or you turn it on. With this on, moving wallpapers pause for as long as it is active.">
+              <div class="what"><label for="chkPauseSaver">Pause in battery saver</label><p>When Windows is saving power</p></div><input type="checkbox" role="switch" id="chkPauseSaver"></div>
+          </div>
+          <h3>Pause for certain apps</h3>
+          <div class="setcard">
+            <div class="srow" data-more="For apps that need all the power they can get, like a video editor or a game that runs in a window. Pick one that is open now, or type its file name. Then choose whether the wallpaper pauses only while that app is in front, or the whole time it is running.">
+              <div class="what"><label for="pausePick">Add an app</label><p>Pick from what is open right now</p></div><div class="ctl"><select id="pausePick"></select><button id="btnPauseAdd">Add</button></div></div>
+            <div id="pauseApps" class="applist"></div>
+            <p id="pauseNow" class="info"></p>
+          </div></section>
 
-        <section class="setcard" id="set-wallhaven" data-title="Wallhaven"><h2>Wallhaven account</h2>
-          <p class="muted">For your collections in the Wallhaven tab. The key also shows private ones. It is saved only on this PC and never shown again.</p>
-          <div class="fields" data-group="wh"><label for="inpWhUser">Username</label><input id="inpWhUser" spellcheck="false" autocomplete="off">
-            <label for="inpWhKey">API key</label><span class="row"><input id="inpWhKey" type="password" autocomplete="off"><button id="btnWhKeyRemove" class="danger">Remove key</button></span></div>
-          <div class="opt"><label for="chkWhSync">Download new wallpapers from my collection<small>Checks every 15 minutes and never deletes</small></label><input type="checkbox" role="switch" id="chkWhSync"></div>
-          <div class="fields" data-group="whsync"><label for="inpWhSync">Collection</label><input id="inpWhSync" spellcheck="false"></div>
-          <div class="row"><button id="btnWhSyncNow">Sync now</button><span id="whSyncInfo" class="muted"></span></div></section>
-
-        <section class="setcard" id="set-monitors" data-title="Monitors and layouts"><h2>Monitors and layouts</h2>
-          <div class="opt"><label for="chkAuto">Switch layouts by itself<small>Plugging monitors in or out brings up the layout made for exactly those monitors and applies the wallpaper again.</small></label><input type="checkbox" role="switch" id="chkAuto"></div>
+        <section class="setpage" id="set-monitors" data-title="Monitors and layouts"><h2>Monitors and layouts</h2>
+          <div class="setcard">
+            <div class="srow" data-more="Snapmural remembers each set of monitors you use, for example docked at your desk and laptop only. When you plug monitors in or out it brings up the layout made for exactly that set and puts the wallpaper on again. With this off, the layout stays as it is until you change it.">
+              <div class="what"><label for="chkAuto">Switch layouts by itself</label><p>When you plug monitors in or out</p></div><input type="checkbox" role="switch" id="chkAuto"></div>
+          </div>
           <h3>Layouts</h3>
-          <p class="muted">The one in the editor is <b id="layoutNow"></b>.</p>
-          <div class="row"><input id="inpLayoutName" placeholder="new name" aria-label="New layout name" spellcheck="false">
-            <button id="btnLayoutCopy" title="A copy of the layout in the editor, under the new name">Copy it</button><button id="btnLayoutRename">Rename it</button><button id="btnLayoutDelete" class="danger">Delete it</button></div>
-          <div class="row"><button id="btnImportSP">Import Superpaper's arrangement into it</button></div>
-          <h3>Monitor setups</h3>
-          <p class="muted">Each set of monitors you use, like docked or laptop only, comes back with its own layout and wallpaper.</p>
-          <div id="profileList"></div></section>
+          <div class="setcard">
+            <div class="srow" data-more="A layout is where your monitors stand on the desk, in real millimetres. Most people need one. Make a copy before you try something out, so you can always go back. You move the monitors themselves in the Layout tab. The layout in use can't be deleted.">
+              <div class="what"><span class="t">Your layouts</span><p>Where your monitors stand on the desk</p></div></div>
+            <div id="layoutList" class="rows"></div>
+            <div class="srow" data-more="Superpaper is another app for spanning wallpapers. If you used it, this copies the monitor positions you set there into the layout that is open in the Layout tab, and replaces the positions in it.">
+              <div class="what"><span class="t">Coming from Superpaper?</span><p>Use the arrangement you made there</p></div><button id="btnImportSP">Import</button></div>
+          </div>
+          <h3>One picture, or several</h3>
+          <div class="setcard">
+            <div class="srow" data-more="Monitors in the same group share one picture; a monitor with its own image gets a separate one. For example, two desk monitors as Group 1 and the laptop with its own image. This is used when you choose “span group” in the Library's ⋯ menu or in the slideshow options.">
+              <div class="what"><span class="t">Span groups</span><p>Which monitors share a picture</p></div><button id="btnGroupsClear">Reset</button></div>
+            <div class="fields" data-group="groups" id="groupList"></div>
+          </div>
+          <h3>Remembered setups</h3>
+          <div class="setcard">
+            <div class="srow" data-more="Every set of monitors you have used, with the layout and wallpaper it had. These come back when the same monitors are connected again. Forgetting one deletes only that memory, not the layout or the wallpapers.">
+              <div class="what"><span class="t">Sets of monitors</span><p>Each comes back with its own layout and wallpaper</p></div></div>
+            <div id="profileList" class="rows"></div>
+          </div></section>
 
-        <section class="setcard" id="set-groups" data-title="Span groups"><h2>Span groups</h2>
-          <p class="muted">Monitors in the same group share one image. "Own image" gets a separate one. The Library and the slideshow use this when set to one image per span group.</p>
-          <div class="fields" data-group="groups" id="groupList"></div>
-          <div class="row"><button id="btnGroupsClear">Span everything again</button></div></section>
+        <section class="setpage" id="set-desktops" data-title="Virtual desktops"><h2>Virtual desktops</h2>
+          <p class="lead">The desktops you switch between with Win + Ctrl + arrow keys. If you only use one, there is nothing to set here.</p>
+          <p id="deskLive" class="callout hidden">A live wallpaper is on, and it shows on every desktop. What you choose here is for still pictures.</p>
+          <div class="deskmodes" role="radiogroup" aria-label="What your virtual desktops show">
+            <label><input type="radio" name="dmode" value="same"><svg viewBox="0 0 96 34" aria-hidden="true"><g fill="#4c9aff"><rect width="28" height="34" rx="3"/><rect x="34" width="28" height="34" rx="3"/><rect x="68" width="28" height="34" rx="3"/></g></svg><b>Same everywhere</b><span>One wallpaper on all desktops</span></label>
+            <label><input type="radio" name="dmode" value="individual"><svg viewBox="0 0 96 34" aria-hidden="true"><rect width="28" height="34" rx="3" fill="#4c9aff"/><rect x="34" width="28" height="34" rx="3" fill="#2ed3e6"/><rect x="68" width="28" height="34" rx="3" fill="#ffb020"/></svg><b>One for each</b><span>Every desktop has its own picture</span></label>
+            <label><input type="radio" name="dmode" value="panorama"><svg viewBox="0 0 96 34" aria-hidden="true"><defs><linearGradient id="pano"><stop stop-color="#4c9aff"/><stop offset=".5" stop-color="#2ed3e6"/><stop offset="1" stop-color="#ffb020"/></linearGradient><clipPath id="panoc"><rect width="28" height="34" rx="3"/><rect x="34" width="28" height="34" rx="3"/><rect x="68" width="28" height="34" rx="3"/></clipPath></defs><rect width="96" height="34" fill="url(#pano)" clip-path="url(#panoc)"/></svg><b>Panorama</b><span>One very wide picture runs through them all</span></label>
+          </div>
+          <div class="setcard">
+            <div class="srow" data-more="Windows remembers one wallpaper per desktop and fades it in when you switch, which would replace the picture Snapmural spread over your monitors. So Snapmural keeps those empty and puts the right picture up itself. With “Same everywhere” nothing happens when you switch. With the other two, the new picture appears a moment after the switch."><div class="what"><span class="t" id="deskTitle"></span><p id="deskText"></p></div></div>
+            <div id="deskList" class="desks"></div>
+          </div></section>
 
-        <section class="setcard" id="set-look" data-title="Windows look"><h2>Windows look</h2>
-          <div class="opt"><label for="chkAccent">Match the Windows accent colour<small>Taken from each new wallpaper</small></label><input type="checkbox" role="switch" id="chkAccent"></div>
-          <div class="opt"><label for="chkLock">Use the wallpaper on the lock screen<small>The main monitor's part of each new wallpaper</small></label><input type="checkbox" role="switch" id="chkLock"></div>
-          <p id="lookInfo" class="muted"></p></section>
+        <section class="setpage" id="set-sources" data-title="Online pictures"><h2>Online pictures</h2>
+          <p class="lead">New pictures can download by themselves into your wallpaper folder. Nothing you have is ever deleted.</p>
+          <h3>Picture of the day</h3>
+          <div class="setcard">
+            <div class="srow" data-more="The photo from Bing's home page, usually a landscape or an animal, in 4K where there is one. No account needed.">
+              <div class="what"><label for="srcBing">Bing</label><p>A new photo every day</p></div><input type="checkbox" role="switch" id="srcBing" data-src="bing"></div>
+            <div class="srow" data-more="The picture volunteers of Wikimedia Commons (the image library behind Wikipedia) choose each day. Very mixed: nature, buildings, art and history. No account needed.">
+              <div class="what"><label for="srcWiki">Wikimedia Commons</label><p>Picked by Wikipedia's photo community</p></div><input type="checkbox" role="switch" id="srcWiki" data-src="wikimedia"></div>
+            <div class="srow" data-more="NASA's Astronomy Picture of the Day: galaxies, planets and night skies. It works without a key. If you see an error about too many requests, get a free key at api.nasa.gov and paste it below.">
+              <div class="what"><label for="srcApod">NASA</label><p>Astronomy picture of the day</p></div><input type="checkbox" role="switch" id="srcApod" data-src="apod"></div>
+            <div class="sub" data-for="apod"><div class="fields" data-group="nasa"><label for="inpNasaKey">NASA key</label><input id="inpNasaKey" type="password" autocomplete="off"></div></div>
+          </div>
+          <h3>More to choose from</h3>
+          <div class="setcard">
+            <div class="srow" data-more="The most liked pictures of the week in the subreddits you list, for example EarthPorn (landscapes) or wallpapers. Separate them with commas. No account needed.">
+              <div class="what"><label for="srcReddit">Reddit</label><p>The week's best from subreddits you choose</p></div><input type="checkbox" role="switch" id="srcReddit" data-src="reddit"></div>
+            <div class="sub" data-for="reddit"><div class="fields" data-group="reddit"><label for="inpSubs">Subreddits</label><input id="inpSubs" spellcheck="false"></div></div>
+            <div class="srow" data-more="High quality photos on a topic you choose. Unsplash asks every app user for a free access key: make an account at unsplash.com/developers, create an application, copy its Access Key and paste it here. The key is stored only on this PC.">
+              <div class="what"><label for="srcUnsplash">Unsplash</label><p>Photos on a topic you choose. Needs a free key.</p></div><input type="checkbox" role="switch" id="srcUnsplash" data-src="unsplash"></div>
+            <div class="sub" data-for="unsplash"><div class="fields" data-group="unsplash"><label for="inpUnsplashKey">Access key</label><input id="inpUnsplashKey" type="password" autocomplete="off"><label for="inpQuery">Photos of</label><input id="inpQuery" spellcheck="false"></div></div>
+          </div>
+          <div class="setcard">
+            <div class="srow" data-group="minw" data-more="Pictures narrower than this look soft on big screens, so they are skipped. 2560 suits one large monitor. For several side by side, 3840 or more looks better, but fewer pictures qualify. Only pictures wider than they are tall are kept.">
+              <div class="what"><label for="inpMinW">Smallest picture to keep</label><p>Width in pixels, for the sources above</p></div><input id="inpMinW" class="short" inputmode="numeric"></div>
+            <div class="srow" data-more="Snapmural looks at the sources you turned on every 6 hours. This looks right now.">
+              <div class="what"><span class="t">Look for new pictures</span><p id="srcInfo"></p></div><button id="btnSrcNow">Check now</button></div>
+          </div>
+          <h3>Wallhaven</h3>
+          <div class="setcard">
+            <div class="srow" data-more="Wallhaven is a large free wallpaper site, and searching it in the Wallhaven tab needs no account. Add your account to see your own collections there and to download them by themselves. The username shows your public collections. The key (on wallhaven.cc under Settings, Account) also shows private ones; it is stored only on this PC and never shown again.">
+              <div class="what"><span class="t">My account</span><p>Only needed for your own collections</p></div></div>
+            <div class="fields" data-group="wh"><label for="inpWhUser">Username</label><input id="inpWhUser" spellcheck="false" autocomplete="off">
+              <label for="inpWhKey">API key</label><span class="row"><input id="inpWhKey" type="password" autocomplete="off"><button id="btnWhKeyRemove" class="danger">Remove key</button></span></div>
+            <div class="srow" data-more="Add a picture to one collection on wallhaven.cc, from your phone for example, and it turns up in your Library. Snapmural looks every 15 minutes. Removing a picture from the collection doesn't delete it here.">
+              <div class="what"><label for="chkWhSync">Download my collection</label><p>New pictures in it land in your Library</p></div><input type="checkbox" role="switch" id="chkWhSync"></div>
+            <div class="sub" data-for="whsync"><div class="fields" data-group="whsync"><label for="inpWhSync">Collection name</label><input id="inpWhSync" spellcheck="false"></div>
+              <div class="row"><button id="btnWhSyncNow">Sync now</button><span id="whSyncInfo" class="muted"></span></div></div>
+          </div></section>
 
-        <section class="setcard" id="set-startup" data-title="Startup and hotkeys"><h2>Startup and hotkeys</h2>
-          <div class="opt"><label for="chkAutostart">Start Spanwall when I sign in</label><input type="checkbox" role="switch" id="chkAutostart"></div>
-          <div class="opt"><label for="chkTray">Show the tray icon<small>Left click opens this page, right click has next, previous, slideshow and more</small></label><input type="checkbox" role="switch" id="chkTray"></div>
-          <h3>Hotkeys</h3>
-          <p class="muted">Click a field and press the keys you want. Backspace turns one off.</p>
-          <div class="fields" data-group="hotkeys" id="hotkeyList"></div>
-          <div class="row"><button id="btnHotkeysReset">Usual hotkeys</button></div></section>
+        <section class="setpage" id="set-hotkeys" data-title="Hotkeys"><h2>Hotkeys</h2>
+          <p class="lead">These work anywhere in Windows, also while you are in another app.</p>
+          <div class="setcard">
+            <div class="srow" data-more="Click a field and press the keys you want, for example Ctrl, Alt and Page Down together. Every hotkey needs Ctrl, Alt or the Windows key in it. Press Backspace to turn one off. If another app already uses a combination, Snapmural tells you and you can pick a different one.">
+              <div class="what"><span class="t">Choose your keys</span><p>Click a field, then press the keys. Backspace turns it off.</p></div><button id="btnHotkeysReset">Usual hotkeys</button></div>
+            <div class="fields" data-group="hotkeys" id="hotkeyList"></div>
+          </div></section>
 
-        <section class="setcard" id="set-about" data-title="About"><h2>About</h2><p id="about" class="muted"></p></section>
+        <section class="setpage" id="set-about" data-title="Updates and help"><h2>Updates and help</h2>
+          <div class="setcard">
+            <div class="srow" data-more="Once a day Snapmural asks GitHub, where it is published, which version is the newest. Nothing about you or this PC is sent. If there is a new one, a bar appears at the top and you decide when to install it.">
+              <div class="what"><label for="chkUpdates">Tell me about new versions</label><p>Looks once a day</p></div><input type="checkbox" role="switch" id="chkUpdates"></div>
+            <div class="srow" data-more="Looks right now instead of waiting for the daily check.">
+              <div class="what"><span class="t" id="aboutVersion"></span><p id="updateInfo"></p></div><button id="btnUpdateCheck">Check now</button></div>
+          </div>
+          <div class="setcard">
+            <div class="srow" data-more="The steps you saw the first time: your monitors, where they stand, and picking a look. Nothing changes until you choose something in it, and you can leave it at any point.">
+              <div class="what"><span class="t">First-run guide</span><p>Go through the setup steps again</p></div><button id="btnGuide">Open the guide</button></div>
+            <div class="srow" id="set-newuser" data-more="Opens a second, empty Snapmural in its own window, the way it looks right after installing. Try anything: your layouts, wallpapers and settings aren't touched. When you end the test, its data is deleted and your wallpaper comes back. “Pretend I have” shows what somebody with fewer monitors sees.">
+              <div class="what"><label for="trialMons">See it as a new user</label><p>A throwaway copy, to see what others see</p></div><div class="ctl"><select id="trialMons" title="Pretend I have"></select><button id="btnTrial">Start the test</button></div></div>
+          </div>
+          <p id="about" class="info"></p></section>
       </div>
     </div>
   </section>
 </main>
+<div id="setup" class="setup hidden" role="dialog" aria-modal="true" aria-label="Setting up Snapmural"><div class="setup-in">
+  <div id="setupDots" class="setupdots" role="img"></div><div id="setupBody"></div></div></div>
+<div id="setupBar" class="setupbar hidden"><b id="setupBarText"></b><button data-su="return" class="primary">Back to setup</button></div>
+<input id="fileMake" type="file" hidden accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v,.mkv,.gif,.jpg,.jpeg,.png,.webp,.bmp,.snapmural">
+<div id="busyBar" class="busybar hidden" role="status"><span></span><i></i></div>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<script>try { // preferences from when the app was called Spanwall
+  for (const k of Object.keys(localStorage)) if (k.startsWith("spanwall.")) { const n = "snapmural." + k.slice(9); if (localStorage.getItem(n) === null) localStorage.setItem(n, localStorage.getItem(k)); localStorage.removeItem(k); }
+} catch (e) { /* private window */ }</script>
+<script src="setup-ui.js"></script>
 <script src="photo-ui.js"></script>
 <script src="library-ui.js"></script>
 <script src="settings-ui.js"></script>

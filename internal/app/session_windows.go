@@ -1,6 +1,6 @@
 //go:build windows
 
-// Package app is Spanwall's core: everything the command line, the
+// Package app is Snapmural's core: everything the command line, the
 // background app and the MCP server can do, in one place.
 package app
 
@@ -13,12 +13,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/display"
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
-	"github.com/SkadidleSkadoodle/spanwall/internal/win"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/display"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallpaper"
+	"github.com/SkadidleSkadoodle/snapmural/internal/win"
 )
 
 // Session is a fresh view of the monitors and config. Create one per
@@ -69,14 +69,28 @@ func NewSession(dw *wallpaper.DesktopWallpaper) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	return &Session{DW: dw, Monitors: AttachedSorted(all), Cfg: cfg, CfgDir: dir, WindowsMonitors: win.MonitorCount()}, nil
+	s := &Session{DW: dw, Monitors: AttachedSorted(all), Cfg: cfg, CfgDir: dir, WindowsMonitors: win.MonitorCount()}
+	if n := paths.PretendMonitors(); n > 0 && n < len(s.Monitors) {
+		s.Monitors = firstMonitors(s.Monitors, n)
+		s.WindowsMonitors = n
+	}
+	return s, nil
+}
+
+// firstMonitors keeps n monitors, the main one (at 0, 0) first of all.
+func firstMonitors(ms []display.Monitor, n int) []display.Monitor {
+	by := append([]display.Monitor(nil), ms...)
+	sort.SliceStable(by, func(i, j int) bool {
+		return by[i].DesktopX == 0 && by[i].DesktopY == 0 && !(by[j].DesktopX == 0 && by[j].DesktopY == 0)
+	})
+	return AttachedSorted(by[:n])
 }
 
 // Save writes the config.
 func (s *Session) Save() error { return s.Cfg.Save(s.CfgDir) }
 
 // AttachedSorted keeps attached monitors, ordered by Windows position. This
-// is the numbering `spanwall displays` shows and Superpaper uses.
+// is the numbering `snapmural displays` shows and Superpaper uses.
 func AttachedSorted(ms []display.Monitor) []display.Monitor {
 	var out []display.Monitor
 	for _, m := range ms {
@@ -139,25 +153,30 @@ func (s *Session) LayoutName(name string) string {
 	return name
 }
 
-// Placements returns the layout positions for the attached monitors, or an
-// error naming the ones the layout doesn't have yet.
+// Placements returns the layout's positions for the attached monitors. Ones
+// it doesn't have yet are placed from Windows' arrangement.
 func (s *Session) Placements(layout string) ([]geometry.Placement, error) {
-	layout = s.LayoutName(layout)
-	l := s.Cfg.Layout(layout)
-	out := make([]geometry.Placement, len(s.Monitors))
-	var missing []string
+	ps, _ := s.placements(s.Cfg.Layout(s.LayoutName(layout)).Placements)
+	return ps, nil
+}
+
+// placements also reports which positions are known (not guessed).
+func (s *Session) placements(have map[string]geometry.Placement) ([]geometry.Placement, []bool) {
+	known, placed := make([]bool, len(s.Monitors)), map[int]geometry.Placement{}
+	x, y := make([]int, len(s.Monitors)), make([]int, len(s.Monitors))
 	for i, m := range s.Monitors {
-		p, ok := l.Placements[m.ID]
-		if !ok {
-			missing = append(missing, fmt.Sprintf("%d %s (%s)", i+1, m.Name, m.ID))
+		x[i], y[i] = m.DesktopX, m.DesktopY
+		if p, ok := have[m.ID]; ok {
+			placed[i], known[i] = p, true
 		}
-		out[i] = p
 	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("layout %q has no position for: %s; place them with layout set, or import-superpaper",
-			layout, strings.Join(missing, ", "))
-	}
-	return out, nil
+	return geometry.Arrange(s.Geometry(), x, y, placed), known
+}
+
+// WindowsLayout places every monitor from Windows' arrangement.
+func (s *Session) WindowsLayout() []geometry.Placement {
+	ps, _ := s.placements(nil)
+	return ps
 }
 
 // WritePNG saves an image quickly (fast compression).

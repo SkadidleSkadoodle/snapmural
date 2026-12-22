@@ -4,7 +4,7 @@
 //
 // The background app must not be a child of the Claude desktop app: Claude
 // runs extensions inside its MSIX package and may stop child processes when
-// it closes. So Spanwall registers an on-demand Task Scheduler task and asks
+// it closes. So Snapmural registers an on-demand Task Scheduler task and asks
 // Task Scheduler to start it. The task runs `conhost --headless`, which
 // gives the app a console that is never shown.
 package launch
@@ -22,27 +22,60 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/client"
+	"github.com/SkadidleSkadoodle/snapmural/internal/client"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
 )
 
-// TaskName is the Task Scheduler task.
-const TaskName = "Spanwall"
+// TaskName is the Task Scheduler task, also the name of the sign-in entry,
+// the Start menu shortcut and the entry in Installed apps. A second copy on
+// another port (tests) gets names of its own.
+var TaskName = func() string {
+	if p := paths.Port(); p != paths.DefaultPort {
+		return fmt.Sprintf("Snapmural-%d", p)
+	}
+	return "Snapmural"
+}()
 
-// DaemonExe is the copy of spanwall.exe the background app runs from. A
-// separate copy means rebuilding spanwall.exe never fails because the
+// serveArgs carries a non-standard port and data folder over to the task,
+// which doesn't inherit this process' environment.
+func serveArgs() string {
+	args := "serve"
+	if p := paths.Port(); p != paths.DefaultPort {
+		args += fmt.Sprintf(" -port %d", p)
+	}
+	if h := os.Getenv("SNAPMURAL_HOME"); h != "" {
+		args += fmt.Sprintf(` -home "%s"`, h)
+	}
+	return args
+}
+
+// DaemonExe is the copy of snapmural.exe the background app runs from. A
+// separate copy means rebuilding snapmural.exe never fails because the
 // background app has it open.
 func DaemonExe() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(self), "spanwall-daemon.exe"), nil
+	return filepath.Join(filepath.Dir(self), "snapmural-daemon.exe"), nil
 }
+
+// WindowExe is Snapmural's own window, next to snapmural.exe.
+const WindowExe = "SnapmuralApp.exe"
+
+// trialAutostart is what a new-user test shows for start at sign-in: it
+// never touches the real entry.
+var trialAutostart = true
 
 // Start makes sure the background app is running, starting it if needed.
 func Start() error {
 	if client.Running() {
-		return nil
+		if !client.OldApp() {
+			return nil
+		}
+		if err := Stop(); err != nil {
+			return err
+		}
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -67,10 +100,10 @@ func Start() error {
 	}
 	conhost := filepath.Join(os.Getenv("SystemRoot"), "System32", "conhost.exe")
 	script := fmt.Sprintf(`$ErrorActionPreference='Stop'
-$a = New-ScheduledTaskAction -Execute '%s' -Argument '--headless "%s" serve' -WorkingDirectory '%s'
+$a = New-ScheduledTaskAction -Execute '%s' -Argument '--headless "%s" %s' -WorkingDirectory '%s'
 $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName '%s' -Action $a -Settings $s -Description 'Spanwall background app (on demand)' -Force | Out-Null
-Start-ScheduledTask -TaskName '%s'`, conhost, daemon, filepath.Dir(daemon), TaskName, TaskName)
+Register-ScheduledTask -TaskName '%s' -Action $a -Settings $s -Description 'Snapmural background app (on demand)' -Force | Out-Null
+Start-ScheduledTask -TaskName '%s'`, conhost, daemon, serveArgs(), filepath.Dir(daemon), TaskName, TaskName)
 	if out, err := powershell(script); err != nil {
 		return fmt.Errorf("start via Task Scheduler: %v: %s", err, out)
 	}
@@ -80,7 +113,7 @@ Start-ScheduledTask -TaskName '%s'`, conhost, daemon, filepath.Dir(daemon), Task
 			return nil
 		}
 	}
-	return fmt.Errorf("the background app didn't answer within 8 s; see %%USERPROFILE%%\\.spanwall\\spanwall.log")
+	return fmt.Errorf("the background app didn't answer within 8 s; see %%USERPROFILE%%\\.snapmural\\snapmural.log")
 }
 
 // Stop asks the background app to exit.
@@ -133,13 +166,13 @@ func copyFile(src, dst string) error {
 const runKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 // autostartCommand starts the background app at sign-in without a console
-// window: conhost --headless runs `spanwall.exe start`.
+// window: conhost --headless runs `snapmural.exe start`.
 func autostartCommand() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	exe := filepath.Join(filepath.Dir(self), "spanwall.exe")
+	exe := filepath.Join(filepath.Dir(self), "snapmural.exe")
 	if _, err := os.Stat(exe); err != nil {
 		exe = self
 	}
@@ -147,8 +180,11 @@ func autostartCommand() (string, error) {
 	return fmt.Sprintf(`"%s" --headless "%s" start`, conhost, exe), nil
 }
 
-// Autostart reports whether Spanwall starts at sign-in, and the command.
+// Autostart reports whether Snapmural starts at sign-in, and the command.
 func Autostart() (bool, string) {
+	if paths.Trial() {
+		return trialAutostart, ""
+	}
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
 	if err != nil {
 		return false, ""
@@ -158,7 +194,7 @@ func Autostart() (bool, string) {
 	return err == nil && v != "", v
 }
 
-// SetAutostartExe is SetAutostart for a given spanwall.exe.
+// SetAutostartExe is SetAutostart for a given snapmural.exe.
 func SetAutostartExe(exe string, on bool) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
@@ -183,6 +219,10 @@ func RemoveTask() {
 // SetAutostart adds or removes the sign-in entry (HKCU Run key, so no admin
 // rights are needed and it shows in Task Manager's Startup apps).
 func SetAutostart(on bool) error {
+	if paths.Trial() {
+		trialAutostart = on
+		return nil
+	}
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
 	if err != nil {
 		return err

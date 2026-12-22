@@ -7,8 +7,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/win"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/win"
 )
 
 // Explorer hosts the wallpaper object, and after a dock reconnect its
@@ -52,12 +53,12 @@ func (s *Server) explorerStale(seen, total int) {
 	s.fixMu.Lock()
 	recent := time.Since(s.lastFix) < time.Hour
 	s.fixMu.Unlock()
-	if open := win.FolderWindows(); open > 0 || recent {
+	if open := win.FolderWindows(); open > 0 || recent || paths.Trial() {
 		s.notify(fmt.Sprintf("Explorer only sees %d of %d monitors", seen, total),
-			`The wallpaper can't reach the others until Explorer restarts. Pick "Fix monitors" in Spanwall's tray menu (it closes File Explorer windows).`, true)
+			`The wallpaper can't reach the others until Explorer restarts. Pick "Fix monitors" in Snapmural's tray menu (it closes File Explorer windows).`, true)
 		return
 	}
-	s.notify("Fixing monitors", fmt.Sprintf("Explorer only saw %d of %d monitors, so Spanwall is restarting it.", seen, total), false)
+	s.notify("Fixing monitors", fmt.Sprintf("Explorer only saw %d of %d monitors, so Snapmural is restarting it.", seen, total), false)
 	s.fixMu.Lock()
 	s.lastFix = time.Now()
 	s.fixMu.Unlock()

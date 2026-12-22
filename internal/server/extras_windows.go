@@ -14,13 +14,12 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/sources"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vdesk"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/sources"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vdesk"
 )
 
 // ---- API keys for the extra sources (kept out of config.json) ---------------------
@@ -137,112 +136,11 @@ func (s *Server) sourcesSyncNow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, res, err)
 }
 
-// ---- day and night ----------------------------------------------------------------
-
-// windowsLight reports whether Windows apps use light mode.
-func windowsLight() bool {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
-	if err != nil {
-		return true
-	}
-	defer k.Close()
-	v, _, err := k.GetIntegerValue("AppsUseLightTheme")
-	return err != nil || v != 0
-}
-
-// period is "day", "night", or "" when the schedule is off.
-func period(c *config.Config, now time.Time) string {
-	if !c.Schedule.Enabled {
-		return ""
-	}
-	return modePeriod(c, now)
-}
-
-// modePeriod is what the schedule's mode says it is now, on or off.
-func modePeriod(c *config.Config, now time.Time) string {
-	switch scheduleMode(c) {
-	case "theme":
-		if windowsLight() {
-			return "day"
-		}
-		return "night"
-	case "sun":
-		if c.Schedule.Lat == 0 && c.Schedule.Lon == 0 {
-			return ""
-		}
-		return app.SunPeriod(now, c.Schedule.Lat, c.Schedule.Lon)
-	}
-	return ""
-}
-
-func scheduleInfo(c *config.Config) map[string]any {
-	now := time.Now()
-	out := map[string]any{"enabled": c.Schedule.Enabled, "mode": scheduleMode(c), "lat": c.Schedule.Lat, "lon": c.Schedule.Lon,
-		"period": modePeriod(c, now), "dayCount": folderCount(c, "Day"), "nightCount": folderCount(c, "Night")}
-	if scheduleMode(c) == "sun" && (c.Schedule.Lat != 0 || c.Schedule.Lon != 0) {
-		if rise, set, ok := app.SunTimes(now, c.Schedule.Lat, c.Schedule.Lon); ok {
-			out["sunrise"], out["sunset"] = rise.Format("15:04"), set.Format("15:04")
-		}
-	}
-	return out
-}
-
-// scheduleMode is "sun" or "theme": sun when a location is set (or chosen).
-func scheduleMode(c *config.Config) string {
-	switch c.Schedule.Mode {
-	case "sun", "theme":
-		return c.Schedule.Mode
-	}
-	if c.Schedule.Lat != 0 || c.Schedule.Lon != 0 {
-		return "sun"
-	}
-	return "theme"
-}
-
-func folderCount(c *config.Config, name string) int {
-	if i := c.FolderIndex(name); i >= 0 {
-		return len(c.Folders[i].Images)
-	}
-	return 0
-}
-
 func nonEmpty(s, d string) string {
 	if s == "" {
 		return d
 	}
 	return s
-}
-
-// checkSchedule changes the wallpaper when day turns to night or back.
-func (s *Server) checkSchedule() {
-	v, _ := s.session(func(sess *app.Session) (any, error) {
-		p := period(sess.Cfg, time.Now())
-		if p == "" || p == sess.Cfg.Schedule.Current {
-			return "", nil
-		}
-		first := sess.Cfg.Schedule.Current == ""
-		sess.Cfg.Schedule.Current = p
-		if err := sess.Save(); err != nil {
-			return "", err
-		}
-		if first {
-			return "", nil // just started: remember, don't change what's on screen
-		}
-		return p, nil
-	})
-	if p, _ := v.(string); p != "" {
-		s.mu.Lock()
-		busy := s.overlay != nil
-		s.mu.Unlock()
-		if busy {
-			return
-		}
-		if _, err := s.slideStep(false); err != nil {
-			s.log.Printf("schedule (%s): %v", p, err)
-		} else {
-			s.log.Printf("schedule: switched to %s wallpaper", p)
-		}
-	}
 }
 
 // ---- ratings and folders ----------------------------------------------------------
@@ -269,6 +167,11 @@ func (s *Server) rateImage(name, rating, folder string, in bool) (map[string]any
 		}
 		k := strings.ToLower(filepath.Base(imgs[0]))
 		c := sess.Cfg
+		if rating == "fav" || folder != "" && in { // keeping it means having it
+			if err := keepStarterImage(c, imgs[0]); err != nil {
+				return nil, err
+			}
+		}
 		if rating != "" {
 			if c.Ratings == nil {
 				c.Ratings = map[string]string{}
@@ -321,12 +224,16 @@ func (s *Server) rate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, v, err)
 }
 
+// foldersInfo counts what is in each folder and still exists.
 func foldersInfo(c *config.Config, lib []app.LibraryImage) []map[string]any {
 	have := map[string]bool{}
 	for _, im := range lib {
 		have[strings.ToLower(im.Name)] = true
 	}
-	var out []map[string]any
+	for _, si := range libraryScenes(c) {
+		have[liveKey(si.Name)] = true
+	}
+	out := []map[string]any{}
 	for _, f := range c.Folders {
 		n := 0
 		for _, k := range f.Images {
@@ -334,12 +241,11 @@ func foldersInfo(c *config.Config, lib []app.LibraryImage) []map[string]any {
 				n++
 			}
 		}
-		out = append(out, map[string]any{"name": f.Name, "count": n, "builtin": config.IsBuiltin(f.Name)})
+		out = append(out, map[string]any{"name": f.Name, "count": n})
 	}
 	return out
 }
 
-// folders creates, renames or deletes a folder.
 func (s *Server) folders(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Action string `json:"action"` // create, rename, delete
@@ -438,7 +344,7 @@ func (s *Server) monitorsChanged(sess *app.Session) (string, error) {
 	}
 	err = s.reapply(sess)
 	if !sess.LayoutCoversAll() {
-		go s.notify("New monitor setup", fmt.Sprintf("%d monitor(s) Spanwall hasn't placed yet. Open Spanwall to arrange them; the wallpaper follows from then on.", n), false)
+		go s.notify("New monitor setup", fmt.Sprintf("%d monitor(s), placed like in Windows for now. Open Snapmural to line them up.", n), false)
 	} else if switched {
 		go s.notify("Monitors changed", fmt.Sprintf("%d monitor(s): switched to layout %q", n, name), false)
 	}

@@ -4,13 +4,18 @@ package server
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/tray"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/launch"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/tray"
 )
 
 // Hotkey actions and their defaults.
@@ -50,6 +55,7 @@ const (
 	menuBan
 	menuFixMonitors
 	menuQuit
+	menuEndTrial
 )
 
 // startTray shows the tray icon and registers the hotkeys from the config.
@@ -70,7 +76,7 @@ func (s *Server) startTray() {
 	}
 	t, err := tray.Start(tray.Options{
 		ShowIcon: cfg[0].(bool),
-		Tip:      "Spanwall",
+		Tip:      "Snapmural",
 		Icon:     tray.Icon(),
 		Menu:     s.trayMenu,
 		OnClick:  openEditor,
@@ -85,7 +91,7 @@ func (s *Server) startTray() {
 			s.log.Printf("hotkey: %v", err)
 			go func() {
 				time.Sleep(2 * time.Second) // let the icon appear first
-				s.notify("Hotkey not available", fmt.Sprintf("%s is used by another app. Pick another in Spanwall's Settings.", combo), true)
+				s.notify("Hotkey not available", fmt.Sprintf("%s is used by another app. Pick another in Snapmural's Settings.", combo), true)
 			}()
 		},
 	})
@@ -116,8 +122,8 @@ func (s *Server) trayMenu() []tray.Item {
 	if v, err := s.session(func(sess *app.Session) (any, error) { return sess.Cfg.Slideshow.Enabled, nil }); err == nil {
 		on = v.(bool)
 	}
-	return []tray.Item{
-		{ID: menuOpen, Label: "Open Spanwall", Default: true},
+	items := []tray.Item{
+		{ID: menuOpen, Label: "Open Snapmural", Default: true},
 		{Separator: true},
 		{ID: menuNext, Label: "Next wallpaper"},
 		{ID: menuPrev, Label: "Previous wallpaper"},
@@ -128,8 +134,12 @@ func (s *Server) trayMenu() []tray.Item {
 		{ID: menuFavorite, Label: "Favourite this wallpaper"},
 		{ID: menuBan, Label: "Never show this wallpaper again"},
 		{Separator: true},
-		{ID: menuQuit, Label: "Quit Spanwall"},
+		{ID: menuQuit, Label: "Quit Snapmural"},
 	}
+	if paths.Trial() {
+		items = append(items, tray.Item{ID: menuEndTrial, Label: "End new-user test"})
+	}
+	return items
 }
 
 func (s *Server) trayAction(id int) {
@@ -160,7 +170,7 @@ func (s *Server) trayAction(id int) {
 				s.notify("Monitors fixed", fmt.Sprintf("Explorer sees all %v monitors again", res["windowsShows"]), false)
 			}
 		}()
-	case menuQuit:
+	case menuQuit, menuEndTrial:
 		s.stop()
 	}
 }
@@ -169,9 +179,7 @@ func (s *Server) hotkey(action string) {
 	var err error
 	switch action {
 	case "next", "previous":
-		if _, err = s.slideStep(action == "previous"); err == nil && !s.liveAlbum() {
-			s.session(func(sess *app.Session) (any, error) { return nil, s.liveOff(sess) })
-		}
+		_, err = s.slideStep(action == "previous")
 	case "pause":
 		var on bool
 		on, err = s.toggleSlideshow()
@@ -198,16 +206,42 @@ func (s *Server) hotkey(action string) {
 	}
 	if err != nil {
 		s.log.Printf("%s: %v", action, err)
-		s.notify("Spanwall", err.Error(), true)
+		s.notify("Snapmural", err.Error(), true)
 	}
 }
 
-func openEditor() {
-	windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), windows.StringToUTF16Ptr("http://"+Addr), nil, nil, 1)
+func openEditor() { openWindow(paths.Port(), "") }
+
+// openWindow shows Snapmural's window, or the page in the browser when the
+// window program isn't next to this one (or can't start).
+func openWindow(port int, query string) {
+	url := fmt.Sprintf("http://127.0.0.1:%d/%s", port, query)
+	if exe, err := os.Executable(); err == nil {
+		win := filepath.Join(filepath.Dir(exe), launch.WindowExe)
+		if _, err := os.Stat(win); err == nil {
+			cmd := exec.Command(win, "--url", url)
+			if dir, err := trialDir(); err == nil && port == paths.TrialPort {
+				cmd.Env = append(os.Environ(), "SNAPMURAL_TRIAL=1", "SNAPMURAL_HOME="+dir, "SNAPMURAL_PORT="+fmt.Sprint(port))
+			}
+			if cmd.Start() == nil {
+				go cmd.Wait()
+				return
+			}
+		}
+	}
+	openURL(url)
+}
+
+func openURL(u string) {
+	windows.ShellExecute(0, windows.StringToUTF16Ptr("open"), windows.StringToUTF16Ptr(u), nil, nil, 1)
 }
 
 // stop shuts the background app down (API shutdown and the tray's Quit).
 func (s *Server) stop() {
+	if s.stopping.Swap(true) {
+		return
+	}
+	s.endTrial()
 	s.liveStop()
 	s.endOverlay(true)
 	s.stopTray()

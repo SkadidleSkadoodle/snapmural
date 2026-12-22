@@ -3,10 +3,9 @@ package render
 import (
 	"image"
 	"image/color"
-	"math"
 	"testing"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 func fillRect(img *image.RGBA, r image.Rectangle, c color.RGBA) {
@@ -50,7 +49,7 @@ func TestAutoFrameKeepsDefaultWhenNothingToGain(t *testing.T) {
 	}
 }
 
-func TestAccentAndLuminance(t *testing.T) {
+func TestAccentColor(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 50, 50))
 	fillRect(img, img.Rect, color.RGBA{20, 20, 20, 255})
 	fillRect(img, image.Rect(0, 0, 50, 20), color.RGBA{20, 90, 220, 255})
@@ -58,14 +57,8 @@ func TestAccentAndLuminance(t *testing.T) {
 	if !(c.B > c.R && c.B > c.G) {
 		t.Errorf("expected a blue accent, got %v", c)
 	}
-	if l := MeanLuminance(img); l <= 0 || l > 0.4 {
-		t.Errorf("luminance %v", l)
-	}
 	grey := image.NewRGBA(image.Rect(0, 0, 10, 10))
 	fillRect(grey, grey.Rect, color.RGBA{128, 128, 128, 255})
-	if l := MeanLuminance(grey); math.Abs(l-128.0/255) > 0.01 {
-		t.Errorf("grey luminance %v", l)
-	}
 	_ = AccentColor(grey) // neutral fallback, no panic
 }
 

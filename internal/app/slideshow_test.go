@@ -4,7 +4,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
 )
 
 func TestShuffleAvoidsRecentAndGoesBack(t *testing.T) {
@@ -39,22 +39,22 @@ func TestNameOrderWraps(t *testing.T) {
 }
 
 func TestWeightsBanFavouriteAndFolders(t *testing.T) {
-	lib := []LibraryImage{{Name: "Day.jpg"}, {Name: "night.jpg"}, {Name: "fav.jpg"}, {Name: "ban.jpg"}}
+	names := []string{"Day.jpg", "night.jpg", "fav.jpg", "ban.jpg"}
 	c := config.New()
 	c.Ratings = map[string]string{"fav.jpg": "fav", "ban.jpg": "ban"}
-	c.SetInFolder("Day", "day.jpg", true)
+	c.CreateFolder("Night")
 	c.SetInFolder("Night", "night.jpg", true)
 	c.SetInFolder("Night", "fav.jpg", true)
 	c.SetInFolder("Night", "ban.jpg", true)
-	w := SlideWeights(lib, c, "")
+	w := SlideWeights(names, c)
 	if w["ban.jpg"] != 0 || w["fav.jpg"] != favouriteWeight || w["Day.jpg"] != 1 {
-		t.Errorf("no period: %v", w)
+		t.Errorf("whole library: %v", w)
 	}
-	w = SlideWeights(lib, c, "night")
+	c.Slideshow.Source = "Night"
+	w = SlideWeights(names, c)
 	if w["Day.jpg"] != 0 || w["night.jpg"] != 1 || w["fav.jpg"] != favouriteWeight || w["ban.jpg"] != 0 {
 		t.Errorf("night: %v", w)
 	}
-	names := []string{"Day.jpg", "night.jpg", "fav.jpg", "ban.jpg"}
 	rng := rand.New(rand.NewSource(2))
 	count := map[string]int{}
 	for i := 0; i < 3000; i++ {
@@ -70,33 +70,28 @@ func TestWeightsBanFavouriteAndFolders(t *testing.T) {
 	if r := float64(count["fav.jpg"]) / float64(count["night.jpg"]); r < 2.3 || r > 3.8 {
 		t.Errorf("favourite should come up about 3x as often: %v", count)
 	}
-	// An empty Day folder means day ignores the folders.
-	c.SetInFolder("Day", "day.jpg", false)
-	if w := SlideWeights(lib, c, "day"); w["night.jpg"] != 1 {
-		t.Errorf("empty Day folder: %v", w)
-	}
 }
 
 func TestAlbumSource(t *testing.T) {
-	lib := []LibraryImage{{Name: "a.jpg"}, {Name: "b.jpg"}, {Name: "c.jpg"}}
+	names := []string{"a.jpg", "b.jpg", "c.jpg"}
 	c := config.New()
 	c.CreateFolder("Space")
 	c.SetInFolder("Space", "b.jpg", true)
 	c.SetInFolder("Space", "c.jpg", true)
 	c.Ratings = map[string]string{"c.jpg": "ban", "a.jpg": "fav"}
 	c.Slideshow.Source = "space"
-	w := SlideWeights(lib, c, "")
+	w := SlideWeights(names, c)
 	if w["a.jpg"] != 0 || w["b.jpg"] != 1 || w["c.jpg"] != 0 {
 		t.Errorf("album Space: %v", w)
 	}
 	c.Slideshow.Source = "fav"
-	if w := SlideWeights(lib, c, ""); w["a.jpg"] == 0 || w["b.jpg"] != 0 {
+	if w := SlideWeights(names, c); w["a.jpg"] == 0 || w["b.jpg"] != 0 {
 		t.Errorf("favourites: %v", w)
 	}
 	c.RenameFolder("Space", "Planets")
 	c.Slideshow.Source = "Planets"
 	c.DeleteFolder("planets")
-	if c.Slideshow.Source != "" {
+	if c.Slideshow.Source != "any" {
 		t.Errorf("deleting the album should fall back to all: %q", c.Slideshow.Source)
 	}
 }

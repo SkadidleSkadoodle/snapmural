@@ -1,26 +1,26 @@
 # Animated wallpaper scenes
 
-Spanwall can show an animated ASCII scene behind the desktop icons instead of a still
+Snapmural can show an animated ASCII scene behind the desktop icons instead of a still
 wallpaper. It spans every monitor by their physical layout, using the same calibrated shapes
 as still wallpapers, so characters are the same physical size everywhere and line up across
 bezels. It pauses itself when windows cover the monitors, when the PC is locked and when the
 displays are off.
 
-Apply a scene from **Library > Live wallpapers** and the Layout tab follows: the scene's canvas
+Apply a scene from the **Library** and the Layout tab follows: the scene's canvas
 (1.5 times the size of your monitors) sits behind the monitors like a spanned image. Press **Edit position** to drag,
 zoom, turn or mirror it, then Save (**Move monitors** moves the monitors instead). The side panel
 holds the scene's settings: each change is saved and shown on the desktop at once, with undo and
 redo, a reset per setting, Reset all, and Versions to go back to earlier ones. Its Scenes tab
-switches between scenes. Drag the panel's edge to resize it. Every scene is also in **Library > Live wallpapers**, with a
-snapshot, favourites and bans; choose the **Live wallpapers** album to let the slideshow
-shuffle scenes (or **Live favourites** for the starred ones). Claude (`sw_live`) can switch
+switches between scenes. Drag the panel's edge to resize it. The Library shows scenes next to your
+images, or on their own under **Live wallpapers**, with a snapshot, favourites, folders and bans.
+The slideshow plays them mixed with images, or alone (**Live wallpapers**, **Live favourites**). Claude (`sw_live`) can switch
 scenes too. Choosing a still wallpaper turns the animation off; there is no separate switch.
 
 ## Making your own
 
-Scenes are small JavaScript modules in `%USERPROFILE%\.spanwall\scenes\<name>.js`. Edit one
+Scenes are small JavaScript modules in `%USERPROFILE%\.snapmural\scenes\<name>.js`. Edit one
 in the editor ("Edit code"), in any editor (the wallpaper reloads when the file changes), or
-ask Claude to write one (`sw_live_scene`). The built-in scenes (plasma, matrix, starfield,
+ask Claude to write one (`sw_live_scene`). The scenes in `internal/web/static/live/scenes` (plasma, matrix, starfield,
 clock, donut, weather, system) are good starting points. **Duplicate** (side panel or
 Library card) copies a scene under a new name so you can edit it as your own.
 
@@ -61,7 +61,7 @@ export default {
 | `g.params`, `g.paramsVersion` | the settings (defaults merged with saved values); the version changes when they do |
 | `g.overlay({cols, rows, size, corner, monitor, margin})` | a small second grid pinned to a monitor's corner (`"br"`, `"bl"`, `"tr"`, `"tl"`; the primary monitor unless `monitor` is an index) in its own character size (`size` mm), which the framing doesn't move: for readouts and labels. Returns `{chars, fg, bg, put, text, clear}`; bg is `0xAARRGGBB` with the alpha byte as opacity over the scene. Call it again with the same options each frame (cheap), or `g.overlay(null)` to remove it |
 | `g.cellMM` | the character height chosen with the Detail setting (`_cellMM`), or 0 for the scene's own `cell.h`; Detail can go down to 1.3 mm (up to 1.6M cells), costing more GPU |
-| `g.location` | `{lat, lon}` from Spanwall's day and night settings, if set |
+| `g.location` | `{lat, lon}` if Snapmural knows it (only from versions before 2.2) |
 | `g.monitors`, `g.main` | each monitor's mm box and cell box (`c0, r0, c1, r1`, centre `cc, cr`); `g.main` is the Windows primary monitor |
 
 Tips: precompute palettes into `Uint32Array`s in `setup`, avoid allocating per cell, and
@@ -77,13 +77,30 @@ Data: `fetch("/api/live/stats")` gives `{cpu, memPercent, memUsed, memTotal, upt
 scenes may also fetch public HTTPS APIs (the weather scene uses Open-Meteo). `./_font.js`
 exports `big(g, text, c, r, px, py, color)` for 5x7 block lettering.
 
-**Day and night**: the Live view can switch between a day scene and a night scene, using
-Spanwall's sunrise and sunset (or Windows light and dark mode) setting.
+## Videos
 
-## From a GIF, video or picture
+**Library > + Add a video, GIF or scene file** (or drop the file on the Library) copies an MP4
+or WebM to `media\` in the scenes folder and writes a scene for it:
 
-**Library > Live wallpapers > + From a GIF, video or picture** (or `sw_live_convert`) turns a GIF, picture or video (videos need
-`ffmpeg` on the PATH) into ASCII frames and a one-line scene that plays them.
+```js
+export default { name: "Rain", video: "rain.mp4", size: [3840, 2160], params: { /* speed, brightness, saturation, smooth */ } };
+```
+
+A scene with `video` needs no `draw`. The picture goes through each monitor's measured shape
+like everything else, muted and looping; what plays depends on the codecs in Windows (H.264 and
+WebM always do).
+
+## From a GIF or picture
+
+The same button (or `sw_live_convert`, which also takes videos if `ffmpeg` is on the PATH) turns
+a GIF or picture into ASCII frames and a one-line scene that plays them.
+
+## Sharing
+
+**⋯ > Share** on a card saves `name.snapmural`: a zip with `scene.json`, the code and its media.
+Opening one adds the scene as "from a file". Those scenes run in a sealed frame: they have no
+access to `/api`, the internet, storage or the names and location Snapmural knows, so
+`fetch` fails in them and `g.location` is empty. Editing the code of one yourself doesn't unseal it.
 
 ## Working on scenes without Windows
 

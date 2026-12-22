@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
 )
 
 // Golden data comes from tools/golden/superpaper_ref.py, which runs
@@ -87,7 +87,7 @@ func TestGoldenGeometry(t *testing.T) {
 }
 
 // TestGoldenSlices: rendered slices must be visually identical to
-// Superpaper's. Pixels can't match exactly because Spanwall resamples once
+// Superpaper's. Pixels can't match exactly because Snapmural resamples once
 // where Superpaper resamples twice, so this checks the average difference
 // and that no region is shifted (which would show up as a large max error
 // along the grid lines).

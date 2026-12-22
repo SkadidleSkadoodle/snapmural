@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
 )
 
 // RepaintReason says why the attached monitors need their wallpaper set
-// again, or "" if they are fine. Monitors can come and go while Spanwall
+// again, or "" if they are fine. Monitors can come and go while Snapmural
 // isn't running: Windows then brings back whatever that monitor had last,
 // which may be a deleted slice (black) or one from another wallpaper.
 func (s *Session) RepaintReason() (string, error) {
@@ -30,10 +30,14 @@ func (s *Session) RepaintReason() (string, error) {
 }
 
 // repaintReason checks the file shown on each monitor. Wallpapers that were
-// picked outside Spanwall (not under cacheRoot) are left alone.
+// picked outside Snapmural (not under cacheRoot) are left alone.
 func repaintReason(cacheRoot string, shown []string) string {
 	root := strings.ToLower(filepath.Clean(cacheRoot)) + string(filepath.Separator)
-	ours := func(p string) bool { return strings.HasPrefix(strings.ToLower(filepath.Clean(p)), root) }
+	old := `\` + paths.OldDir + `\cache\` // the folder has moved, Windows still has the old paths
+	ours := func(p string) bool {
+		p = strings.ToLower(filepath.Clean(p))
+		return strings.HasPrefix(p, root) || strings.Contains(p, old)
+	}
 	batch, any := "", false
 	for _, p := range shown {
 		any = any || ours(p)

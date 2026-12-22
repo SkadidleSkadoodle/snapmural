@@ -39,7 +39,7 @@ var Endpoints = struct {
 
 var client = &http.Client{Timeout: 90 * time.Second}
 
-const userAgent = "Spanwall/1.0 (wallpaper app; https://github.com/SkadidleSkadoodle/spanwall)"
+const userAgent = "Snapmural/1.0 (wallpaper app; https://github.com/SkadidleSkadoodle/snapmural)"
 
 // Item is one image a source offers.
 type Item struct {

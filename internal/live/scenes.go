@@ -10,11 +10,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Scenes are ES modules: the built-in ones ship in the UI files under
-// live/scenes, the user's live in .spanwall\scenes and win on a name clash.
+// live/scenes, the user's live in .snapmural\scenes and win on a name clash.
 // Names starting with "_" are helpers, not scenes.
 
 // BuiltinDir is where the built-in scenes are inside the UI files.
@@ -30,10 +31,14 @@ type SceneInfo struct {
 	Name        string  `json:"name"`
 	Title       string  `json:"title"`
 	Description string  `json:"description,omitempty"`
-	FPS         int     `json:"fps,omitempty"`     // the scene's own frame rate
-	CharMM      float64 `json:"charMM,omitempty"`  // the scene's own character height
-	Builtin     bool    `json:"builtin,omitempty"` // ships with Spanwall
-	User        bool    `json:"user,omitempty"`    // in the user's scenes folder (overrides a built-in)
+	FPS         int     `json:"fps,omitempty"`      // the scene's own frame rate
+	CharMM      float64 `json:"charMM,omitempty"`   // the scene's own character height
+	Builtin     bool    `json:"builtin,omitempty"`  // ships with Snapmural
+	User        bool    `json:"user,omitempty"`     // in the user's scenes folder (overrides a built-in)
+	Video       string  `json:"video,omitempty"`    // the file in media it plays, for a video wallpaper
+	Size        [2]int  `json:"size,omitempty"`     // the video's size in pixels
+	Modified    string  `json:"modified,omitempty"` // when the user's file was last changed, like images in the library
+	Version     string  `json:"-"`                  // changes whenever the scene does
 }
 
 var (
@@ -58,6 +63,13 @@ func describe(name string, src []byte) SceneInfo {
 	if m := cellRE.FindSubmatch(src); m != nil {
 		fmt.Sscan(string(m[1]), &si.CharMM)
 	}
+	if m := videoRE.FindSubmatch(src); m != nil && ValidMedia(string(m[2])) {
+		si.Video = string(m[2])
+		if m := sizeRE.FindSubmatch(src); m != nil {
+			fmt.Sscan(string(m[1]), &si.Size[0])
+			fmt.Sscan(string(m[2]), &si.Size[1])
+		}
+	}
 	if m := playRE.FindSubmatch(src); m != nil { // converted clips keep their options as JSON
 		var o struct{ Name, Description string }
 		if json.Unmarshal(m[1], &o) == nil {
@@ -70,6 +82,62 @@ func describe(name string, src []byte) SceneInfo {
 	return si
 }
 
+// fileVersion changes whenever a scene's file does.
+func fileVersion(fi fs.FileInfo) string {
+	if fi == nil || fi.ModTime().IsZero() { // built into the program
+		return "b"
+	}
+	return fmt.Sprint(fi.ModTime().UnixMilli())
+}
+
+func clipVersion(fi fs.FileInfo) string { return fmt.Sprint(".", fi.ModTime().UnixMilli()) }
+
+// Version is the version of a scene and its converted clip, if it has one:
+// the same as SceneInfo.Version, for one scene.
+func Version(builtin fs.FS, userDir, name string) string {
+	v := ""
+	if fi, err := os.Stat(filepath.Join(userDir, name+".js")); err == nil {
+		v = fileVersion(fi)
+	} else if fi, err := fs.Stat(builtin, path.Join(BuiltinDir, name+".js")); err == nil {
+		v = fileVersion(fi)
+	}
+	if fi, err := os.Stat(filepath.Join(userDir, name+".clip.json")); err == nil {
+		v += clipVersion(fi)
+	}
+	return v
+}
+
+// The list is asked for all the time and reading every file for it is slow
+// (virus scanners look at each one), so what a file says is kept until it changes.
+var (
+	knownMu sync.Mutex
+	known   = map[string]knownScene{}
+)
+
+type knownScene struct {
+	at   time.Time
+	size int64
+	info SceneInfo
+}
+
+func described(key string, fi fs.FileInfo, read func() []byte) SceneInfo {
+	name := strings.TrimSuffix(path.Base(filepath.ToSlash(key)), ".js")
+	if fi == nil {
+		return describe(name, read())
+	}
+	knownMu.Lock()
+	k, ok := known[key]
+	knownMu.Unlock()
+	if ok && k.at.Equal(fi.ModTime()) && k.size == fi.Size() {
+		return k.info
+	}
+	k = knownScene{fi.ModTime(), fi.Size(), describe(name, read())}
+	knownMu.Lock()
+	known[key] = k
+	knownMu.Unlock()
+	return k.info
+}
+
 // List returns every scene, sorted by title.
 func List(builtin fs.FS, userDir string) []SceneInfo {
 	byName := map[string]*SceneInfo{}
@@ -79,27 +147,41 @@ func List(builtin fs.FS, userDir string) []SceneInfo {
 			if !ok || !ValidName(n) {
 				continue
 			}
-			src, _ := fs.ReadFile(builtin, path.Join(BuiltinDir, e.Name()))
-			si := describe(n, src)
-			si.Builtin = true
+			fi, _ := e.Info()
+			si := described("b/"+n, fi, func() []byte { src, _ := fs.ReadFile(builtin, path.Join(BuiltinDir, e.Name())); return src })
+			si.Builtin, si.Version = true, fileVersion(fi)
 			byName[n] = &si
 		}
 	}
+	clips := map[string]string{} // scenes with a converted clip next to them: its part of the version
 	if ents, err := os.ReadDir(userDir); err == nil {
 		for _, e := range ents {
+			if n, ok := strings.CutSuffix(e.Name(), ".clip.json"); ok {
+				if fi, err := e.Info(); err == nil {
+					clips[n] = clipVersion(fi)
+				}
+			}
 			n, ok := strings.CutSuffix(e.Name(), ".js")
 			if !ok || !ValidName(n) {
 				continue
 			}
-			src, _ := os.ReadFile(filepath.Join(userDir, e.Name()))
-			si := describe(n, src)
-			si.User = true
+			fi, err := e.Info()
+			if err != nil {
+				continue // deleted just now
+			}
+			file := filepath.Join(userDir, e.Name())
+			si := described(file, fi, func() []byte { src, _ := os.ReadFile(file); return src })
+			si.User, si.Version = true, fileVersion(fi)
+			si.Modified = fi.ModTime().Format("2006-01-02 15:04")
 			si.Builtin = byName[n] != nil
 			byName[n] = &si
 		}
 	}
 	out := make([]SceneInfo, 0, len(byName))
 	for _, si := range byName {
+		if t, ok := clips[si.Name]; ok {
+			si.Version += t
+		}
 		out = append(out, *si)
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Title) < strings.ToLower(out[j].Title) })
@@ -115,18 +197,15 @@ func Open(builtin fs.FS, userDir, file string) (data []byte, version string, err
 	up := filepath.Join(userDir, file)
 	if fi, err := os.Stat(up); err == nil && !fi.IsDir() {
 		b, err := os.ReadFile(up)
-		return b, fmt.Sprint(fi.ModTime().UnixMilli()), err
+		return b, fileVersion(fi), err
 	}
 	p := path.Join(BuiltinDir, file)
 	b, err := fs.ReadFile(builtin, p)
 	if err != nil {
 		return nil, "", fmt.Errorf("no scene file %q", file)
 	}
-	ver := "b"
-	if fi, err := fs.Stat(builtin, p); err == nil && !fi.ModTime().IsZero() {
-		ver = fmt.Sprint(fi.ModTime().UnixMilli())
-	}
-	return b, ver, nil
+	fi, _ := fs.Stat(builtin, p)
+	return b, fileVersion(fi), nil
 }
 
 // Write saves a user scene. It never touches built-in files.
@@ -156,6 +235,8 @@ func Delete(builtin fs.FS, userDir, name string) (builtinLeft bool, err error) {
 	_, statErr := fs.Stat(builtin, BuiltinDir+"/"+name+".js")
 	builtinLeft = statErr == nil
 	removed := false
+	src, _ := os.ReadFile(filepath.Join(userDir, name+".js"))
+	video := describe(name, src).Video
 	for _, f := range []string{name + ".js", name + ".clip.json"} {
 		if err := os.Remove(filepath.Join(userDir, f)); err == nil {
 			removed = true
@@ -169,6 +250,7 @@ func Delete(builtin fs.FS, userDir, name string) (builtinLeft bool, err error) {
 		}
 		return false, fmt.Errorf("no scene %q", name)
 	}
+	deleteExtras(userDir, name, video)
 	return builtinLeft, nil
 }
 
@@ -204,7 +286,7 @@ func WriteClip(userDir, name string, clip *Clip, opts ClipOptions) error {
 		opts.Description = fmt.Sprintf("Converted clip, %d frames, %dx%d characters.", len(clip.Frames), clip.Cols, clip.Rows)
 	}
 	o, _ := json.Marshal(opts)
-	code := fmt.Sprintf("// Made by Spanwall from a picture, GIF or video (%s).\nimport player from \"./_player.js\";\nexport default player(%q, %s);\n",
+	code := fmt.Sprintf("// Made by Snapmural from a picture, GIF or video (%s).\nimport player from \"./_player.js\";\nexport default player(%q, %s);\n",
 		time.Now().Format("2006-01-02"), name+".clip.json", o)
 	return writeAtomic(filepath.Join(userDir, name+".js"), []byte(code))
 }

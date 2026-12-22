@@ -42,7 +42,8 @@ func TestRepaintReason(t *testing.T) {
 		{"slice from another wallpaper", []string{old, a2}, "another wallpaper"},
 		{"blank monitor", []string{a1, ""}, "no wallpaper"},
 		{"user's own picture on one monitor", []string{own, a2}, ""},
-		{"all picked outside Spanwall", []string{own, filepath.Join(tmp, "missing.png")}, ""},
+		{"all picked outside Snapmural", []string{own, filepath.Join(tmp, "missing.png")}, ""},
+		{"slice in the folder from before the rename", []string{`C:\Users\x\.spanwall\cache\desktops\abc-1.png`}, "gone"},
 		{"solid colour", []string{"", ""}, ""},
 		{"no monitors", nil, ""},
 	} {

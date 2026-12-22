@@ -1,4 +1,4 @@
-// Command spanwall spans one wallpaper across monitors using their real
+// Command snapmural spans one wallpaper across monitors using their real
 // physical layout, independent of how Windows arranges them.
 package main
 
@@ -11,43 +11,44 @@ import (
 	"os/signal"
 	"strings"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/client"
-	"github.com/SkadidleSkadoodle/spanwall/internal/install"
-	"github.com/SkadidleSkadoodle/spanwall/internal/launch"
-	"github.com/SkadidleSkadoodle/spanwall/internal/mcpserver"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/client"
+	"github.com/SkadidleSkadoodle/snapmural/internal/install"
+	"github.com/SkadidleSkadoodle/snapmural/internal/launch"
+	"github.com/SkadidleSkadoodle/snapmural/internal/mcpserver"
 )
 
 // version is set by release builds (-ldflags "-X main.version=1.0.0").
-var version = "2.1.0"
+var version = "2.2.0-dev"
 
-const usage = `spanwall %s
+const usage = `snapmural %s
 
 Wallpaper:
-  spanwall apply [--mode span|per-display] [--layout name] [--dry-run] [--no-trim] <image> [images...]
-  spanwall identify [--seconds N]      numbered test card on each monitor, then restore
+  snapmural apply [--mode span|per-display] [--layout name] [--dry-run] [--no-trim] <image> [images...]
+  snapmural identify [--seconds N]      numbered test card on each monitor, then restore
 
-  spanwall next | prev                  next or previous slideshow image (also without the slideshow running)
-  spanwall slideshow on|off|status [--every minutes]
-  spanwall wallhaven <id or link> [--apply]   download at full resolution into the wallpaper folder
+  snapmural next | prev                  next or previous slideshow image (also without the slideshow running)
+  snapmural slideshow on|off|status [--every minutes]
+  snapmural wallhaven <id or link> [--apply]   download at full resolution into the wallpaper folder
 
 Monitors and layouts (positions in mm; x right, y down; top-left of the visible area):
-  spanwall displays [--json]
-  spanwall layout show
-  spanwall layout set <mon> <x> <y>    <mon> = number, ID, name or brand
-  spanwall layout move <mon> <dx> <dy>
-  spanwall layout import-superpaper
-  spanwall layout activate|copy|rename|delete <name> [--from layout]
+  snapmural displays [--json]
+  snapmural layout show
+  snapmural layout set <mon> <x> <y>    <mon> = number, ID, name or brand
+  snapmural layout move <mon> <dx> <dy>
+  snapmural layout import-superpaper
+  snapmural layout activate|copy|rename|delete <name> [--from layout]
 
 Install:
-  spanwall install                     install for this user (also: double-click spanwall.exe)
-  spanwall uninstall [--purge]         remove (--purge also deletes settings)
+  snapmural install                     install for this user (also: double-click snapmural.exe)
+  snapmural uninstall [--purge]         remove (--purge also deletes settings)
 
 Background app (http://127.0.0.1:47920) and Claude:
-  spanwall start | stop                start via Task Scheduler / stop it
-  spanwall serve                       run the background app in this console
-  spanwall mcp                         MCP server on stdio (used by the Claude extension)
-  spanwall version
+  snapmural start | stop                start via Task Scheduler / stop it
+  snapmural try-new [--monitors N]      see Snapmural as a new user does, without touching your own setup
+  snapmural serve                       run the background app in this console
+  snapmural mcp                         MCP server on stdio (used by the Claude extension)
+  snapmural version
 `
 
 func main() {
@@ -69,6 +70,7 @@ func main() {
 		"live-host": cmdLiveHost,
 		"start":     cmdStart,
 		"stop":      cmdStop,
+		"try-new":   cmdTryNew,
 		"mcp": func([]string) error {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
@@ -82,7 +84,7 @@ func main() {
 		"uninstall": cmdUninstall,
 		"pack-extension": func(a []string) error {
 			if len(a) != 2 {
-				return fmt.Errorf("usage: spanwall pack-extension <out dir> <spanwall-mcp.exe>")
+				return fmt.Errorf("usage: snapmural pack-extension <out dir> <snapmural-mcp.exe>")
 			}
 			out, err := install.PackExtension(a[0], a[1], strings.TrimSuffix(version, "-dev"))
 			if err == nil {
@@ -98,7 +100,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err := cmd(os.Args[2:]); err != nil {
-		fmt.Fprintln(os.Stderr, "spanwall:", err)
+		fmt.Fprintln(os.Stderr, "snapmural:", err)
 		os.Exit(1)
 	}
 }
@@ -146,7 +148,7 @@ func cmdSlideshow(args []string) error {
 		body["enabled"] = args[0] == "on"
 		return apiCall("/api/slideshow", body)
 	}
-	return fmt.Errorf("usage: spanwall slideshow on|off|status [--every minutes]")
+	return fmt.Errorf("usage: snapmural slideshow on|off|status [--every minutes]")
 }
 
 func cmdWallhaven(args []string) error {
@@ -163,7 +165,7 @@ func cmdWallhaven(args []string) error {
 		id = fs.Arg(0)
 	}
 	if id == "" {
-		return fmt.Errorf("usage: spanwall wallhaven <id or link> [--apply]")
+		return fmt.Errorf("usage: snapmural wallhaven <id or link> [--apply]")
 	}
 	return apiCall("/api/wallhaven/download", map[string]any{"id": id, "apply": *apply})
 }

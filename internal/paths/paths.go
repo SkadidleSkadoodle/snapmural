@@ -1,6 +1,6 @@
-// Package paths decides where Spanwall keeps its files.
+// Package paths decides where Snapmural keeps its files.
 //
-// Everything lives in %USERPROFILE%\.spanwall rather than AppData. A process
+// Everything lives in %USERPROFILE%\.snapmural rather than AppData. A process
 // started from an MSIX packaged app (such as anything the Claude desktop app
 // launches) has its AppData writes silently redirected into the package's
 // private storage, so the background app (started outside the package) and
@@ -16,18 +16,37 @@ import (
 	"path/filepath"
 )
 
-// Root returns %USERPROFILE%\.spanwall (or $HOME/.spanwall), created if needed.
-// SPANWALL_HOME overrides it, which tests use.
+// Root returns %USERPROFILE%\.snapmural (or $HOME/.snapmural), created if needed.
+// SNAPMURAL_HOME overrides it, which tests use.
 func Root() (string, error) {
-	dir := os.Getenv("SPANWALL_HOME")
+	dir := os.Getenv("SNAPMURAL_HOME")
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(home, ".spanwall")
+		dir = rootIn(home)
 	}
 	return dir, os.MkdirAll(dir, 0o755)
+}
+
+// OldDir is the data folder from when the app was called Spanwall (up to 2.1).
+const OldDir = ".spanwall"
+
+// rootIn is home\.snapmural. A folder with the old name is moved there; while
+// the old app still has it open, it is used where it is.
+func rootIn(home string) string {
+	dir, old := filepath.Join(home, ".snapmural"), filepath.Join(home, OldDir)
+	if _, err := os.Stat(dir); err == nil {
+		return dir
+	}
+	if fi, err := os.Stat(old); err != nil || !fi.IsDir() {
+		return dir
+	}
+	if err := os.Rename(old, dir); err != nil {
+		return old
+	}
+	return dir
 }
 
 // ConfigDir is where config.json lives (the root).
@@ -36,7 +55,9 @@ func ConfigDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	migrateConfig(dir)
+	if os.Getenv("SNAPMURAL_HOME") == "" {
+		migrateConfig(dir)
+	}
 	return dir, nil
 }
 
@@ -57,7 +78,7 @@ func LogPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(root, "spanwall.log"), nil
+	return filepath.Join(root, "snapmural.log"), nil
 }
 
 // migrateConfig copies a config.json written by early builds (which used

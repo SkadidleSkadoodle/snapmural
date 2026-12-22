@@ -8,38 +8,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
 	"golang.org/x/sys/windows"
 )
-
-// ---- day and night scenes ------------------------------------------------------
-
-// liveScheduleStep shows the day or night scene when the period changes.
-// It reports whether the schedule is in charge (the live slideshow then
-// waits).
-func (s *Server) liveScheduleStep() bool {
-	var switched string
-	v, _ := s.session(func(sess *app.Session) (any, error) {
-		l := &sess.Cfg.Live
-		if !l.Enabled || !l.Schedule.Enabled {
-			return false, nil
-		}
-		want := map[string]string{"day": l.Schedule.Day, "night": l.Schedule.Night}[modePeriod(sess.Cfg, time.Now())]
-		if want == "" || want == l.SceneName() {
-			return true, nil
-		}
-		l.Scene, switched = want, want
-		return true, sess.Save()
-	})
-	if switched != "" {
-		s.log.Printf("live: day and night schedule switched to %s", switched)
-		s.liveSync()
-		s.liveSend("reload")
-		s.events.publish("live")
-	}
-	on, _ := v.(bool)
-	return on
-}
 
 // ---- system numbers for data scenes ------------------------------------------------
 

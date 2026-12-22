@@ -1,7 +1,7 @@
 // Today's weather as ASCII art on your main monitor, the next days under it,
 // and rain or snow falling across every monitor. Data from Open-Meteo (free,
 // no key), refreshed every 15 minutes. The location is the city you set, or
-// the one Spanwall's day and night setting uses.
+// the one Snapmural knows from an older version.
 import { big, textWidth } from "./_font.js";
 
 const ART = {
@@ -31,7 +31,7 @@ export default {
   cell: { h: 4.2 },
   background: "#05080c",
   params: {
-    city: { label: "City (empty: Spanwall's location)", type: "text", default: "" },
+    city: { label: "City", type: "text", default: "" },
     units: { label: "Units", type: "select", options: ["celsius", "fahrenheit"], default: "celsius" },
     color: { label: "Colour", type: "color", default: "#9fd3ff" },
     particles: { label: "Rain and snow", type: "toggle", default: true },

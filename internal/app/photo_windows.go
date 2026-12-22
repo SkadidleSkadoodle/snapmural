@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/config"
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/imageio"
-	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
-	"github.com/SkadidleSkadoodle/spanwall/internal/vision"
+	"github.com/SkadidleSkadoodle/snapmural/internal/config"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/imageio"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
+	"github.com/SkadidleSkadoodle/snapmural/internal/vision"
 )
 
 // PhotoPattern draws the coloured dot grid for every monitor (monitor n
@@ -415,7 +415,7 @@ func SaveInboxPhoto(data []byte, ext string) (string, error) {
 	}
 	p := filepath.Join(dir, time.Now().Format("20060102-150405")+ext)
 	if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
-		return "", fmt.Errorf("not an image Spanwall can read (JPEG or PNG; iPhone HEIC needs converting): %w", err)
+		return "", fmt.Errorf("not an image Snapmural can read (JPEG or PNG; iPhone HEIC needs converting): %w", err)
 	}
 	return p, os.WriteFile(p, data, 0o644)
 }

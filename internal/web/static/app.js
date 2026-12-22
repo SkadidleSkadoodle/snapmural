@@ -1,5 +1,5 @@
 "use strict";
-// Spanwall UI. Plain JS, no build step. Talks to the background app's API.
+// Snapmural UI. Plain JS, no build step. Talks to the background app's API.
 // Layout units are mm on the desk: x grows right, y grows down, and each
 // position is the top-left corner of a monitor's visible area.
 
@@ -7,7 +7,6 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 // put sets an element's content only when it differs: replacing a button while it is being pressed loses the click.
 const put = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };
-const NS = "http://www.w3.org/2000/svg";
 
 const S = {
   status: null,
@@ -32,8 +31,8 @@ const S = {
   imgDrag: null,
   imgResize: null,
   lib: [],
-  folders: [],           // [{name, count, builtin}]
-  libTab: "all",         // all, fav, ban, or a folder name
+  folders: [],           // [{name, count}]
+  libTab: "all",         // a key of LIB_NAMES (library-ui.js), or "f:" and a folder name
 };
 
 // ---- API ------------------------------------------------------------------------
@@ -68,7 +67,7 @@ const fail = (e) => toast(e.message || String(e), true);
 async function loadStatus() {
   S.status = await api("/api/status");
   const st = S.status;
-  $("#status").innerHTML = `<b>${st.monitors}</b> monitors · layout <b>${esc(st.activeLayout)}</b> · desktops <b>${esc(st.desktopMode)}</b>` +
+  $("#status").innerHTML = `<b>${st.monitors}</b> monitor${st.monitors === 1 ? "" : "s"}` + ((st.layouts || []).length > 1 ? ` · layout <b>${esc(st.activeLayout)}</b> ` : "") +
     (st.overlay ? ` · <b style="color:var(--accent2)">${{ calibrate: "calibrating", identify: "identifying", photo: "dots up", check: "checking" }[st.overlay] || st.overlay}</b>` : "");
   $("#btnIdentify").classList.toggle("on", st.overlay === "identify");
   $("#btnIdentify").textContent = st.overlay === "identify" ? "Hide numbers" : "Show numbers";
@@ -76,6 +75,7 @@ async function loadStatus() {
   if (S.calibrating && S.edit !== "monitors" && S.vb) setEdit("monitors"); // the page was reloaded, or Claude started it
   showSlideshow();
   renderPhoto();
+  topBar();
 }
 
 async function loadLayout(keepEdits = false) {
@@ -84,13 +84,12 @@ async function loadLayout(keepEdits = false) {
   const lay = await api("/api/layout?name=" + encodeURIComponent(S.view));
   const sel = $("#layoutSelect");
   const names = [...new Set([...lay.saved, S.view])];
+  sel.closest("label").classList.toggle("hidden", names.length < 2); // nothing to choose from yet
   sel.innerHTML = names.map((n) => `<option ${n === S.view ? "selected" : ""}>${esc(n)}</option>`).join("");
   const saved = {};
-  let right = 0;
-  for (const m of lay.monitors) if (m.placed) right = Math.max(right, m.xMM + m.widthMM);
   for (const m of lay.monitors) {
     if (m.placed) saved[m.id] = { xMM: m.xMM, yMM: m.yMM, scale: m.scale || 1, quad: m.quad || null, mesh: m.mesh || null, meshNX: m.meshNX, meshNY: m.meshNY, qb: m.quad ? { xMM: m.xMM, yMM: m.yMM, scale: m.scale || 1 } : null };
-    else { saved[m.id] = { xMM: right + 40, yMM: 0, scale: 1, unplaced: true }; right += m.widthMM + 40; }
+    else saved[m.id] = { xMM: m.xMM, yMM: m.yMM, scale: 1, unplaced: true }; // like in Windows, until it is saved
   }
   S.saved = saved;
   if (!keepEdits || !Object.keys(S.cur).length || !isDirty()) S.cur = clone(saved);
@@ -116,7 +115,7 @@ function monitorsDirty() {
   if (!Object.keys(S.cur).length) return false;
   for (const d of S.displays) {
     const a = S.cur[d.id], b = S.saved[d.id];
-    if (!a || !b || b.unplaced || !!a.resetShape !== !!b.resetShape || Math.abs(a.xMM - b.xMM) > 0.05 || Math.abs(a.yMM - b.yMM) > 0.05 || Math.abs((a.scale || 1) - (b.scale || 1)) > 1e-4) return true;
+    if (!a || !b || !!a.resetShape !== !!b.resetShape || Math.abs(a.xMM - b.xMM) > 0.05 || Math.abs(a.yMM - b.yMM) > 0.05 || Math.abs((a.scale || 1) - (b.scale || 1)) > 1e-4) return true;
   }
   return false;
 }
@@ -871,11 +870,36 @@ function initToolbar() {
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePops(); });
 }
+// ---- what Snapmural uses of the PC (top bar) ----------------------------------------------
+function initUsage() {
+  const pct = (v) => (v < 0 ? "–" : v > 0 && v < 1 ? "<1%" : Math.round(v) + "%");
+  const mem = (v) => (v >= 1000 * 1048576 ? (v / 1073741824).toFixed(1) + " GB" : Math.round(v / 1048576) + " MB");
+  const row = (name, u) => (u ? `<tr><td>${name}</td><td>${pct(u.cpu)}</td><td>${pct(u.gpu)}</td><td>${mem(u.ram)}</td></tr>` : "");
+  let busy = false;
+  const read = async () => {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const u = await api("/api/usage"), t = u.total, el = $("#usage");
+      el.classList.remove("hidden");
+      put(el, `<span>CPU <b class="${t.cpu >= 10 ? "high" : ""}">${pct(t.cpu)}</b></span><span>GPU <b class="${t.gpu >= 40 ? "high" : ""}">${pct(t.gpu)}</b></span><span class="ram">RAM <b>${mem(t.ram)}</b></span>`);
+      const rest = !u.wallpaper ? "A still image uses nothing once it is up. Only the background app is running." :
+        u.resting === "covered" ? "The live wallpaper is resting: windows cover every monitor, so nobody can see it. It goes on when you uncover one." :
+        u.resting ? `The live wallpaper is paused (${esc(u.resting)}).` :
+        "The live wallpaper is running. It rests by itself while windows cover it.";
+      put($("#usageMenu"), `<table><tr><th>Used now</th><th>CPU</th><th>GPU</th><th>RAM</th></tr>${row("Live wallpaper", u.wallpaper)}${row("Background app", u.app)}${row("This window", u.window)}</table>
+        <p>${rest}</p><p>The top bar counts the wallpaper and the background app. ${u.window ? "This window only counts while it is open." : ""} Percentages are of the whole PC, like in Task Manager.</p>`);
+    } catch (e) { $("#usage").classList.add("hidden"); }
+    busy = false;
+  };
+  read(); setInterval(read, 3000);
+  document.addEventListener("visibilitychange", read);
+}
 function closePops() { for (const b of $$("[data-pop]")) { $("#" + b.dataset.pop).classList.add("hidden"); b.setAttribute("aria-expanded", "false"); } }
 
 // ---- panel width -----------------------------------------------------------------------
 function initSideGrip() {
-  const grip = $("#sideGrip"), ed = $(".editor"), usual = 340, KEY = "spanwall.sideWidth";
+  const grip = $("#sideGrip"), ed = $(".editor"), usual = 340, KEY = "snapmural.sideWidth";
   let w = usual, raf = 0;
   const set = (v, keep) => {
     if (!ed.clientWidth) return; // the tab is hidden
@@ -917,72 +941,6 @@ async function save() {
   for (const k in S.saved) delete S.saved[k].unplaced;
   for (const k in S.cur) delete S.cur[k].unplaced;
   render();
-}
-
-// ---- first run ---------------------------------------------------------------------
-function welcomeSeen() { try { return localStorage.getItem("spanwall.welcome") === "1"; } catch (e) { return false; } }
-function showWelcomeIfNeeded() {
-  const unplaced = S.displays.length && S.displays.every((d) => !S.saved[d.id] || S.saved[d.id].unplaced);
-  const asked = new URLSearchParams(location.search).has("welcome");
-  if ((asked || unplaced) && !welcomeSeen()) {
-    $("#wDir").textContent = (S.status && S.status.wallpaperDir) || "";
-    const ext = S.status && S.status.extension;
-    $("#wExt").innerHTML = ext ? `open <code>${esc(ext)}</code> and Claude Desktop installs the Spanwall extension.` : "install Claude Desktop, then run spanwall install again.";
-    $("#welcome").classList.remove("hidden");
-  }
-}
-
-function initWelcome() {
-  const close = () => { $("#welcome").classList.add("hidden"); try { localStorage.setItem("spanwall.welcome", "1"); } catch (e) {} };
-  $("#btnWelcomeClose").addEventListener("click", close);
-  $("#btnWelcomeDone").addEventListener("click", close);
-  $$("#welcome [data-goto]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); switchTab(a.dataset.goto); }));
-  $("#wIdentify").addEventListener("click", () => $("#btnIdentify").click());
-  $("#wPhoto").addEventListener("click", () => { openPhoto(); });
-  // Windows' arrangement in pixels, converted with each monitor's density,
-  // as a starting point (unsaved until Save).
-  $("#wWindows").addEventListener("click", () => {
-    for (const d of S.displays) S.cur[d.id] = { xMM: r1(d.windowsX / d.ppi * 25.4), yMM: r1(d.windowsY / d.ppi * 25.4), scale: 1 };
-    setEdit("monitors"); fit(); render();
-    toast("Placed from Windows' arrangement. Drag them to where they really are, then Save & apply.");
-  });
-}
-
-// ---- desktops -----------------------------------------------------------------------
-async function loadDesktops() {
-  try {
-    if (!S.lib.length) { const r = await api("/api/wallpapers"); S.lib = r.images || []; }
-    const d = await api("/api/desktops");
-    $$("input[name=dmode]").forEach((r) => (r.checked = r.value === d.mode));
-    const opts = (sel) => `<option value="">(last applied wallpaper)</option>` + S.lib.map((im) => `<option value="${esc(im.path)}" ${im.path === sel ? "selected" : ""}>${esc(im.name)}</option>`).join("");
-    $("#desktopList").innerHTML = `<div class="dlist">` + d.desktops.map((dk) => `
-      <div class="d"><span>Desktop ${dk.number}${dk.name ? " · " + esc(dk.name) : ""} ${dk.current ? '<span class="cur">current</span>' : ""}</span>
-      <select data-id="${esc(dk.id)}">${opts((d.assign || {})[dk.id])}</select></div>`).join("") + `</div>`;
-    $("#panoramaSelect").innerHTML = S.lib.map((im) => `<option value="${esc(im.path)}" ${im.path === d.panorama ? "selected" : ""}>${esc(im.name)} (${im.width}×${im.height})</option>`).join("");
-    showDesktopMode(d.mode);
-  } catch (e) { fail(e); }
-}
-
-function showDesktopMode(mode) {
-  $("#desktopList").classList.toggle("hidden", mode !== "individual");
-  $("#panoramaPick").classList.toggle("hidden", mode !== "panorama");
-}
-
-function initDesktops() {
-  $$("input[name=dmode]").forEach((r) => r.addEventListener("change", () => showDesktopMode(r.value)));
-  $("#btnDesktopsSave").addEventListener("click", async () => {
-    const mode = ($("input[name=dmode]:checked") || {}).value || "same";
-    const assign = {};
-    $$("#desktopList select").forEach((s) => { if (s.value) assign[s.dataset.id] = s.value; });
-    const body = { mode, assign };
-    if (mode === "panorama") body.panorama = $("#panoramaSelect").value;
-    try {
-      $("#desktopsMsg").textContent = "Rendering…";
-      await api("/api/desktops", body);
-      $("#desktopsMsg").textContent = mode === "same" ? "Saved." : "Saved. Other desktops are being pre-rendered in the background.";
-      await refresh();
-    } catch (e) { $("#desktopsMsg").textContent = ""; fail(e); }
-  });
 }
 
 // ---- wallhaven ----------------------------------------------------------------------
@@ -1080,7 +1038,6 @@ function switchTab(name) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
   if (name === "layout") { fit(); render(); }
   if (name === "library") loadLibrary();
-  if (name === "desktops") loadDesktops();
   if (name === "wallhaven") { whInit(); whCollections(); if (!WH.results.length) whSearch(false); }
   if (name === "settings") loadSettings();
   liveTab(name === "layout");
@@ -1103,10 +1060,12 @@ function listen() {
       if (what === "live" || what === "wallpaper") await liveChanged(); // an applied image turns the animation off
       if (what === "config" && $("#tab-settings").classList.contains("active")) loadSettings();
       else render();
+      setupChanged(what);
     } catch { /* app restarting */ }
   });
   es.onerror = () => { $("#status").textContent = "reconnecting…"; };
-  es.addEventListener("hello", () => refresh().catch(() => {}));
+  let first = true; // the page has just loaded everything itself; later ones mean the app restarted
+  es.addEventListener("hello", () => { if (!first) refresh().catch(() => {}); first = false; });
 }
 
 window.addEventListener("beforeunload", (e) => {
@@ -1115,8 +1074,8 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 $$("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
-try { $("#chkPersp").checked = localStorage.getItem("spanwall.persp") !== "0"; } catch (e) { /* default on */ }
-$("#chkPersp").addEventListener("change", (e) => { try { localStorage.setItem("spanwall.persp", e.target.checked ? "1" : "0"); } catch (err) { /* ignore */ } render(); });
-initCanvas(); initToolbar(); initSide(); initSideGrip(); initWelcome(); initPhoto(); initLibrary(); initWallhaven(); initDesktops(); initSettings();
-refresh().then(showWelcomeIfNeeded).then(() => liveChanged()).catch(fail); // live-ui.js loads after this file
+try { $("#chkPersp").checked = localStorage.getItem("snapmural.persp") !== "0"; } catch (e) { /* default on */ }
+$("#chkPersp").addEventListener("change", (e) => { try { localStorage.setItem("snapmural.persp", e.target.checked ? "1" : "0"); } catch (err) { /* ignore */ } render(); });
+initCanvas(); initToolbar(); initSide(); initSideGrip(); initUsage(); initSetup(); initPhoto(); initLibrary(); initWallhaven(); initSettings();
+refresh().then(() => liveChanged()).then(() => { if (S.status.setup) setupStart(); }).catch(fail); // live-ui.js loads after this file
 listen();

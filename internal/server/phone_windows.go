@@ -22,7 +22,8 @@ import (
 	"golang.org/x/sys/windows/registry"
 	"rsc.io/qr"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
 )
 
 // The phone link lets a phone on the same network take the calibration
@@ -34,7 +35,7 @@ import (
 // address, and only answers devices on private networks.
 
 const (
-	phonePort   = 47921
+	phonePort   = paths.DefaultPort + 1 // a new-user test borrows it: the firewall already knows this one
 	phoneIdle   = 15 * time.Minute
 	maxPhotoLen = 64 << 20
 )

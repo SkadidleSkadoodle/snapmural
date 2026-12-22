@@ -4,19 +4,23 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/jpeg"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
 
 	"golang.org/x/image/draw"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/app"
-	"github.com/SkadidleSkadoodle/spanwall/internal/imageio"
+	"github.com/SkadidleSkadoodle/snapmural/internal/app"
+	"github.com/SkadidleSkadoodle/snapmural/internal/imageio"
+	"github.com/SkadidleSkadoodle/snapmural/internal/paths"
 )
 
 // preview renders without applying and returns a JPEG (base64 in JSON) plus
@@ -117,40 +121,59 @@ func encodeJPEG(img image.Image, width, quality int) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-// thumbCache keeps the last few encoded thumbnails.
+// thumbCache keeps the small pictures made for the Library and the editor on
+// disk: making one means decoding the full image, up to a second for a big one.
 type thumbCache struct {
-	mu   sync.Mutex
-	max  int
-	data map[string][]byte
-	used map[string]time.Time
+	dir string // "" = no cache
+	mu  sync.Mutex
+	n   int // written since the last clean-up
 }
 
-func newThumbCache(max int) *thumbCache {
-	return &thumbCache{max: max, data: map[string][]byte{}, used: map[string]time.Time{}}
+const maxThumbs = 600 // about 60 MB
+
+func newThumbCache() *thumbCache {
+	dir, err := paths.CacheDir("thumbs")
+	if err != nil {
+		dir = ""
+	}
+	return &thumbCache{dir: dir, n: 100} // clean up at the first new one
+}
+
+// file is where the thumbnail for a key (path, size, time, width) is.
+func (c *thumbCache) file(k string) string {
+	h := sha256.Sum256([]byte(k))
+	return filepath.Join(c.dir, hex.EncodeToString(h[:12])+".jpg")
 }
 
 func (c *thumbCache) get(k string) ([]byte, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	b, ok := c.data[k]
-	if ok {
-		c.used[k] = time.Now()
+	if c.dir == "" {
+		return nil, false
 	}
-	return b, ok
+	f := c.file(k)
+	b, err := os.ReadFile(f)
+	if err != nil || len(b) == 0 {
+		return nil, false
+	}
+	if fi, err := os.Stat(f); err == nil && time.Since(fi.ModTime()) > 24*time.Hour {
+		os.Chtimes(f, time.Time{}, time.Now()) // still wanted
+	}
+	return b, true
 }
 
 func (c *thumbCache) put(k string, b []byte) {
+	if c.dir == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.data) >= c.max {
-		oldest, ot := "", time.Now()
-		for kk, t := range c.used {
-			if t.Before(ot) {
-				oldest, ot = kk, t
-			}
-		}
-		delete(c.data, oldest)
-		delete(c.used, oldest)
+	f := c.file(k)
+	if os.WriteFile(f+".tmp", b, 0o644) != nil || os.Rename(f+".tmp", f) != nil {
+		os.Remove(f + ".tmp")
+		return
 	}
-	c.data[k], c.used[k] = b, time.Now()
+	if c.n++; c.n < 100 {
+		return
+	}
+	c.n = 0
+	app.PruneCache(c.dir, maxThumbs, nil)
 }

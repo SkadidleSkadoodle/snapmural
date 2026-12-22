@@ -50,7 +50,7 @@ var (
 )
 
 // FolderWindows counts open File Explorer windows. Restarting Explorer
-// closes them, so Spanwall only restarts it on its own when this is zero.
+// closes them, so Snapmural only restarts it on its own when this is zero.
 func FolderWindows() int {
 	folderMu.Lock()
 	defer folderMu.Unlock()
@@ -110,7 +110,7 @@ func RestartExplorer() error {
 		}
 	}
 	exe := filepath.Join(os.Getenv("WINDIR"), "explorer.exe")
-	// Break away from Task Scheduler's job, so quitting Spanwall can never
+	// Break away from Task Scheduler's job, so quitting Snapmural can never
 	// take the shell down with it. Fall back if the job forbids breakaway.
 	cmd := exec.Command(exe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x01000000} // CREATE_BREAKAWAY_FROM_JOB

@@ -76,7 +76,7 @@ func get(ctx context.Context, u string, v any) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "Spanwall (https://github.com/SkadidleSkadoodle/spanwall)")
+	req.Header.Set("User-Agent", "Snapmural (https://github.com/SkadidleSkadoodle/snapmural)")
 	if Key != "" {
 		req.Header.Set("X-API-Key", Key)
 	}
@@ -185,7 +185,7 @@ func Save(ctx context.Context, w Wallpaper, dir string) (string, error) {
 		return dst, nil
 	}
 	req, _ := http.NewRequestWithContext(ctx, "GET", w.Path, nil)
-	req.Header.Set("User-Agent", "Spanwall")
+	req.Header.Set("User-Agent", "Snapmural")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("wallhaven download: %w", err)

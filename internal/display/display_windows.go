@@ -8,11 +8,11 @@ import (
 
 	"golang.org/x/sys/windows/registry"
 
-	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
+	"github.com/SkadidleSkadoodle/snapmural/internal/geometry"
+	"github.com/SkadidleSkadoodle/snapmural/internal/wallpaper"
 )
 
-// Monitor is one display as Spanwall sees it.
+// Monitor is one display as Snapmural sees it.
 type Monitor struct {
 	ID         string  `json:"id"`         // stable, from EDID
 	Name       string  `json:"name"`       // EDID name, or the PnP code
