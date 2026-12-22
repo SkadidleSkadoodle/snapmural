@@ -155,9 +155,9 @@ func register(s *mcp.Server) {
 		})
 
 	type patIn struct {
-		Stop bool `json:"stop,omitempty" jsonschema:"true to remove the dot pattern and restore the wallpaper"`
+		Stop bool `json:"stop,omitempty" jsonschema:"true to take the dots down"`
 	}
-	add(s, "sw_photo_pattern", "Show the coloured dot grid on every monitor (monitor 1 red, 2 green, 3 blue) so the user can take a phone photo from his seat for photo calibration. Stays up 15 minutes or until a photo is processed.",
+	add(s, "sw_photo_pattern", "Show the coloured dot grid on every monitor (monitor 1 red, 2 green, 3 blue) so the user can take a phone photo from his seat for photo calibration. Works over a still or live wallpaper: the dots cover every screen, open windows included, until a photo is read, 15 minutes pass, or the user clicks or presses Esc. In the browser editor (Layout, Photo calibration, Use my phone) the phone can send the photo by itself.",
 		func(in patIn) (*mcp.CallToolResult, error) {
 			return postJSON("/api/photo-pattern", map[string]any{"stop": in.Stop})
 		})
@@ -353,7 +353,7 @@ func register(s *mcp.Server) {
 		Set    bool     `json:"set,omitempty" jsonschema:"true to save zoom/dx/dy/flips (all unset saves the plain fill); false just reads"`
 		Auto   bool     `json:"auto,omitempty" jsonschema:"true to forget the saved framing so smart framing picks it again"`
 	}
-	add(s, "sw_framing", "Read or set how an image is zoomed, moved, flipped and rotated behind the monitors (the editor's Move image). Saved per image (and per span group). Re-apply with sw_set_wallpaper to see it.",
+	add(s, "sw_framing", "Read or set how an image is zoomed, moved, flipped and rotated behind the monitors (the editor's Edit position). Saved per image (and per span group). Re-apply with sw_set_wallpaper to see it.",
 		func(in frameIn) (*mcp.CallToolResult, error) {
 			group := strings.Join(in.Group, ",")
 			if in.Auto {

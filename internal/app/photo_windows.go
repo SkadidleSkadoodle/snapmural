@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -19,35 +20,16 @@ import (
 	"github.com/SkadidleSkadoodle/spanwall/internal/imageio"
 	"github.com/SkadidleSkadoodle/spanwall/internal/paths"
 	"github.com/SkadidleSkadoodle/spanwall/internal/vision"
-	"github.com/SkadidleSkadoodle/spanwall/internal/wallpaper"
 )
 
-// ShowPhotoPattern puts the coloured dot grid on every monitor (monitor n
+// PhotoPattern draws the coloured dot grid for every monitor (monitor n
 // uses palette colour n), for a phone photo.
-func (s *Session) ShowPhotoPattern() error {
-	dir, err := paths.CacheDir("calibrate")
-	if err != nil {
-		return err
-	}
-	stamp := time.Now().Format("150405.000")
-	files := make([]string, len(s.Monitors))
+func (s *Session) PhotoPattern() []*image.RGBA {
+	out := make([]*image.RGBA, len(s.Monitors))
 	for i, m := range s.Monitors {
-		files[i] = filepath.Join(dir, fmt.Sprintf("dots-%s-%d.bmp", strings.ReplaceAll(stamp, ".", ""), i+1))
-		if err := writeBMP(files[i], vision.DrawDots(m.ResW, m.ResH, i)); err != nil {
-			return err
-		}
+		out[i] = vision.DrawDots(m.ResW, m.ResH, i)
 	}
-	if pos, _ := s.DW.Position(); pos == wallpaper.PosSpan {
-		if err := s.DW.SetPosition(wallpaper.PosFill); err != nil {
-			return err
-		}
-	}
-	for i, m := range s.Monitors {
-		if err := s.DW.SetWallpaper(m.DevicePath, files[i]); err != nil {
-			return fmt.Errorf("set pattern on %s: %w", m.Name, err)
-		}
-	}
-	return nil
+	return out
 }
 
 // MonitorFix is one monitor's photo result.
@@ -67,6 +49,11 @@ type MonitorFix struct {
 	Mesh    []float64 `json:"mesh,omitempty"` // curved-screen shape (vision.MeshNX x MeshNY points)
 	Quality string    `json:"quality"`        // dots matched, or match score
 	MovedMM float64   `json:"movedMM"`        // how far the centre moves vs the current layout
+	// From dot photos: distance from the camera and curve radius (0 = flat),
+	// and how far the dots are from the solved model.
+	DistanceMM float64 `json:"distanceMM,omitempty"`
+	RadiusMM   float64 `json:"radiusMM,omitempty"`
+	ErrorPX    float64 `json:"errorPx,omitempty"`
 }
 
 // Proposal is a layout worked out from a photo, not yet saved.
@@ -78,12 +65,17 @@ type Proposal struct {
 	Notes    []string     `json:"notes"`
 	Overlay  []byte       `json:"overlay"` // JPEG
 	Photo    string       `json:"photo"`
-	TookMS   int64        `json:"tookMs"`
+	// Rest are the layout's other monitors when the desk's scale changed.
+	Rest   map[string]geometry.Placement `json:"rest,omitempty"`
+	TookMS int64                         `json:"tookMs"`
 }
 
 // Placements returns the proposal as layout positions.
 func (p *Proposal) Placements() map[string]geometry.Placement {
 	out := map[string]geometry.Placement{}
+	for id, pl := range p.Rest {
+		out[id] = pl
+	}
 	for _, m := range p.Monitors {
 		if m.Found {
 			pl := geometry.Placement{XMM: m.XMM, YMM: m.YMM, Scale: m.Scale, Quad: m.Quad}
@@ -94,6 +86,27 @@ func (p *Proposal) Placements() map[string]geometry.Placement {
 		}
 	}
 	return out
+}
+
+// missedScreens says in plain words what's wrong with a photo of the dots.
+func (s *Session) missedScreens(read *vision.DotPhoto) string {
+	var ok, bad []string
+	most := 0
+	for i, sc := range read.Screens {
+		most = max(most, sc.Matched)
+		if sc.Found {
+			ok = append(ok, s.Monitors[i].Name)
+		} else {
+			bad = append(bad, s.Monitors[i].Name)
+		}
+	}
+	if len(ok) == 0 && len(read.Blobs) < 12 {
+		return "there are no dots in this photo. Take it while the dots are on the screens"
+	}
+	if len(ok) == 0 {
+		return "couldn't make out the dots. Hold the phone still, get every screen fully in the frame and keep reflections off them"
+	}
+	return "only " + strings.Join(ok, ", ") + " can be read. Get all of " + strings.Join(bad, " and ") + " in the frame, with nothing in front of it"
 }
 
 // AlignPhoto works out the layout from a phone photo. mode is "pattern"
@@ -110,50 +123,49 @@ func (s *Session) AlignPhoto(path, mode, layout string) (*Proposal, error) {
 	pb := photo.Bounds()
 	prop := &Proposal{Layout: layout, Photo: path}
 	hs := make([]*vision.H, len(s.Monitors))
-	curves := make([]*vision.Curve, len(s.Monitors)) // dot photos only
-	moved := map[string][9]float64{}                 // re-predicted priors for screens not found
+	// What the solver uses, from dot photos: the view without the lens's
+	// distortion, flat and exact. hs stays as photographed.
+	flat, views := make([]*vision.H, len(s.Monitors)), make([]func(vision.Pt) vision.Pt, len(s.Monitors))
+	photoMaps := make([]func(vision.Pt) vision.Pt, len(s.Monitors))
+	vm := make([]vision.Monitor, len(s.Monitors))
+	for i, d := range s.Geometry() {
+		vm[i] = vision.Monitor{ID: d.ID, ResW: d.ResW, ResH: d.ResH, WidthMM: d.WidthMM, HeightMM: d.HeightMM}
+	}
+	moved := map[string][9]float64{} // re-predicted priors for screens not found
 	quality := make([]string, len(s.Monitors))
+	fits := make([]vision.ScreenFit, len(s.Monitors))
 	var blobs []vision.Blob
 
 	if mode == "" {
 		mode = "auto"
 	}
 	if mode == "pattern" || mode == "auto" {
-		blobs = vision.DetectDots(photo)
-		found := 0
-		for i, m := range s.Monitors {
-			var mine []vision.Blob
-			for _, b := range blobs {
-				if b.Class == i%len(vision.Palette) {
-					mine = append(mine, b)
-				}
+		read := vision.ReadDots(photo, vm)
+		found := read.Found()
+		for i, sc := range read.Screens {
+			quality[i] = sc.Quality()
+			if sc.Found {
+				h, f := sc.Flat, sc.ViewFlat
+				hs[i], flat[i], views[i], photoMaps[i] = &h, &f, sc.View, sc.Photo
+				fits[i] = sc
 			}
-			gm, err := vision.MatchGrid(mine, vision.DotGrid(m.ResW, m.ResH))
-			if err != nil {
-				quality[i] = err.Error()
-				continue
-			}
-			h := gm.H
-			hs[i] = &h
-			c := vision.FitCurve(gm.H, gm.Src, gm.Dst, float64(m.ResW), float64(m.ResH))
-			curves[i] = &c
-			quality[i] = fmt.Sprintf("%d/%d dots, %.1f px fit error (%.1f px flat)", gm.Matched, gm.Expected, vision.CurveRMS(&c, gm.Src, gm.Dst), gm.RMS)
-
-			found++
 		}
-		if found >= 2 || mode == "pattern" {
+		blobs = read.Blobs
+		if found >= 1 || mode == "pattern" {
 			mode = "pattern"
-			if found < 2 {
-				return nil, fmt.Errorf("found the dot pattern on %d monitor(s); every screen must be fully in the photo (%s)", found, strings.Join(quality, "; "))
+			if found < min(2, len(s.Monitors)) {
+				return nil, errors.New(s.missedScreens(read))
 			}
 		} else {
 			mode = "wallpaper"
-			hs = make([]*vision.H, len(s.Monitors))
-			curves = make([]*vision.Curve, len(s.Monitors))
-			blobs = nil
+			hs, blobs = make([]*vision.H, len(s.Monitors)), nil
+			views, photoMaps = make([]func(vision.Pt) vision.Pt, len(s.Monitors)), make([]func(vision.Pt) vision.Pt, len(s.Monitors))
 		}
 	}
 	if mode == "wallpaper" {
+		if s.Cfg.Live.Enabled {
+			return nil, fmt.Errorf("no dots in this photo. Show the dots, then take the photo again (a photo of the wallpaper itself only works with a still image, not a live one)")
+		}
 		prior := s.Cfg.Photo
 		if prior == nil {
 			return nil, fmt.Errorf("fixing from a real wallpaper needs one calibration with the dot pattern first")
@@ -265,6 +277,9 @@ func (s *Session) AlignPhoto(path, mode, layout string) (*Proposal, error) {
 		}
 	}
 	prop.Mode = mode
+	if mode == "wallpaper" {
+		flat = hs
+	}
 
 	// Anchor: the biggest monitor that was found keeps its current position.
 	cur, _ := s.PlacementsFor(layout, nil)
@@ -275,34 +290,31 @@ func (s *Session) AlignPhoto(path, mode, layout string) (*Proposal, error) {
 			anchor = i
 		}
 	}
-	var ax, ay, as float64 = 0, 0, 1
-	if cur != nil {
-		ax, ay, as = cur[anchor].XMM, cur[anchor].YMM, cur[anchor].S()
-	}
-	vm := make([]vision.Monitor, len(ds))
-	for i, d := range ds {
-		vm[i] = vision.Monitor{ID: d.ID, ResW: d.ResW, ResH: d.ResH, WidthMM: d.WidthMM, HeightMM: d.HeightMM}
-	}
-	sol, err := vision.SolveCurves(vm, hs, curves, anchor, ax, ay)
+	sol, err := vision.SolveCurves(vm, flat, views, anchor, 0, 0)
 	if err != nil {
 		return nil, err
+	}
+	var ax, ay, as float64 = 0, 0, 1
+	if cur != nil {
+		ax, ay, as = geometry.AnchorFrame(cur[anchor], sol[anchor].Quad)
 	}
 	prop.Anchor = s.Monitors[anchor].Name
 	for i, p := range sol {
 		m := s.Monitors[i]
-		f := MonitorFix{Number: i + 1, ID: m.ID, Name: m.Name, Found: p.Found, Quality: quality[i]}
+		f := MonitorFix{Number: i + 1, ID: m.ID, Name: m.Name, Found: p.Found, Quality: quality[i],
+			DistanceMM: math.Round(fits[i].DistanceMM), RadiusMM: math.Round(fits[i].RadiusMM), ErrorPX: round2(fits[i].RMS)}
 		if p.Found {
 			// Results are in the anchor's apparent units; keep the anchor's own scale.
-			f.XMM = ax + as*(p.XMM-ax)
-			f.YMM = ay + as*(p.YMM-ay)
+			f.XMM = ax + as*p.XMM
+			f.YMM = ay + as*p.YMM
 			f.Scale = round4(as * p.Scale)
 			f.RollDeg, f.ResidualMM = round4(p.RollDeg), round4(p.ResidualMM*as)
 			f.XMM, f.YMM = round1(f.XMM), round1(f.YMM)
 			scaleAbout := func(v []float64) []float64 {
 				out := make([]float64, len(v))
 				for k := 0; k+1 < len(v); k += 2 {
-					out[k] = round2(ax + as*(v[k]-ax))
-					out[k+1] = round2(ay + as*(v[k+1]-ay))
+					out[k] = round2(ax + as*v[k])
+					out[k+1] = round2(ay + as*v[k+1])
 				}
 				return out
 			}
@@ -317,11 +329,6 @@ func (s *Session) AlignPhoto(path, mode, layout string) (*Proposal, error) {
 				f.XMM, f.YMM = bx, by
 				f.Scale = round4(math.Max(bw/ds[i].WidthMM, bh/ds[i].HeightMM))
 			}
-			if cur != nil {
-				c0x, c0y := cur[i].XMM+ds[i].WidthMM*cur[i].S()/2, cur[i].YMM+ds[i].HeightMM*cur[i].S()/2
-				c1x, c1y := f.XMM+ds[i].WidthMM*f.Scale/2, f.YMM+ds[i].HeightMM*f.Scale/2
-				f.MovedMM = round1(hypot(c1x-c0x, c1y-c0y))
-			}
 			if abs(p.RollDeg) > 1 {
 				prop.Notes = append(prop.Notes, fmt.Sprintf("%s is rotated %.1f° relative to %s; its slice is warped to match", m.Name, p.RollDeg, s.Monitors[anchor].Name))
 			}
@@ -330,6 +337,35 @@ func (s *Session) AlignPhoto(path, mode, layout string) (*Proposal, error) {
 			prop.Notes = append(prop.Notes, m.Name+" wasn't found; its position stays as it is")
 		}
 		prop.Monitors = append(prop.Monitors, f)
+	}
+	if cur != nil {
+		// The desk's scale may be put right (see AnchorFrame): k is by how much.
+		k := 1.0
+		if cur[anchor].HasQuad() {
+			_, _, w0, _ := geometry.QuadBox(cur[anchor].Quad)
+			_, _, w1, _ := geometry.QuadBox(sol[anchor].Quad)
+			k = w1 / w0
+		}
+		now := prop.Placements()
+		ox, oy := cur[anchor].Centre(ds[anchor])
+		nx, ny := now[s.Monitors[anchor].ID].Centre(ds[anchor])
+		for i := range prop.Monitors {
+			if f := &prop.Monitors[i]; f.Found {
+				x0, y0 := cur[i].Rebase(k, ox, oy, nx, ny).Centre(ds[i])
+				x1, y1 := now[f.ID].Centre(ds[i])
+				f.MovedMM = round1(hypot(x1-x0, y1-y0))
+			}
+		}
+		// Monitors that weren't in the photo (missed, or unplugged right now)
+		// keep their place on the desk, at its new scale.
+		if l := s.Cfg.Layouts[layout]; l != nil && math.Abs(k-1) > 1e-3 {
+			prop.Rest = map[string]geometry.Placement{}
+			for id, p := range l.Placements {
+				if _, ok := now[id]; !ok {
+					prop.Rest[id] = p.Rebase(k, ox, oy, nx, ny)
+				}
+			}
+		}
 	}
 	prop.Notes = append(prop.Notes, fmt.Sprintf("positions are relative to %s, which stays where it is", prop.Anchor))
 
@@ -356,7 +392,7 @@ func (s *Session) AlignPhoto(path, mode, layout string) (*Proposal, error) {
 	// Review picture.
 	var outs []vision.Outline
 	for i, m := range s.Monitors {
-		outs = append(outs, vision.Outline{Label: fmt.Sprintf("%d %s", i+1, m.Name), H: hs[i], W: m.ResW, Hgt: m.ResH, Palette: i})
+		outs = append(outs, vision.Outline{Label: fmt.Sprintf("%d %s", i+1, m.Name), H: hs[i], Map: photoMaps[i], W: m.ResW, Hgt: m.ResH, Palette: i})
 	}
 	ov := vision.Overlay(photo, outs, blobs, 1400)
 	var buf bytes.Buffer

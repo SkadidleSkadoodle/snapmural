@@ -3,26 +3,34 @@
 package server
 
 import (
+	"errors"
+	"image"
 	"net/http"
 	"time"
 
 	"github.com/SkadidleSkadoodle/spanwall/internal/app"
+	"github.com/SkadidleSkadoodle/spanwall/internal/curtain"
 	"github.com/SkadidleSkadoodle/spanwall/internal/geometry"
 )
 
-// An overlay is something temporary on the screens (identify cards or the
-// calibration pattern). The wallpaper from before the first overlay is kept,
-// so any number of calibration updates still restore the real wallpaper.
+// An overlay is something temporary on the screens. Identify cards and the
+// live calibration pattern are drawn as the wallpaper, so the editor can be
+// used on top of them; the wallpaper from before the first one is kept, so
+// any number of calibration updates still restore the real one. The dots for
+// a photo and the check of its result are a curtain: windows in front of
+// everything, which leave the wallpaper (still or live) alone.
 type overlayState struct {
-	kind  string // "identify" or "calibrate"
-	saved app.Saved
-	timer *time.Timer
+	kind    string // "identify", "calibrate", "photo" or "check"
+	saved   app.Saved
+	curtain *curtain.Curtain // nil when drawn as the wallpaper
+	timer   *time.Timer
 }
 
 // showOverlay runs show on the COM thread, saving the wallpaper first if no
 // overlay is up yet, and (re)arms the auto-restore timer. ttl 0 means no
 // timer: the overlay stays until it is stopped or replaced.
 func (s *Server) showOverlay(kind string, ttl time.Duration, show func(*app.Session) error) error {
+	s.endCurtain()
 	s.liveSend("hide") // the cards or pattern are drawn on the wallpaper under it
 	_, err := s.session(func(sess *app.Session) (any, error) {
 		s.mu.Lock()
@@ -52,10 +60,84 @@ func (s *Server) showOverlay(kind string, ttl time.Duration, show func(*app.Sess
 		s.mu.Unlock()
 		return nil, nil
 	})
-	if err == nil {
-		s.events.publish("overlay")
+	if err != nil {
+		s.mu.Lock()
+		up := s.overlay != nil
+		s.mu.Unlock()
+		if !up {
+			s.liveSend("show") // nothing came up: don't leave the live wallpaper hidden
+		}
+		return err
 	}
-	return err
+	s.events.publish("overlay")
+	return nil
+}
+
+// showCurtain covers every monitor with what draw returns (one picture per
+// monitor, in session order) until it is closed (a click, Esc, endOverlay)
+// or ttl is over.
+func (s *Server) showCurtain(kind string, ttl time.Duration, draw func(*app.Session) ([]*image.RGBA, error)) error {
+	s.endOverlay(true)
+	v, err := s.session(func(sess *app.Session) (any, error) {
+		imgs, err := draw(sess)
+		if err != nil {
+			return nil, err
+		}
+		if len(imgs) != len(sess.Monitors) {
+			return nil, errors.New("no attached monitors")
+		}
+		pics := make([]curtain.Picture, len(imgs))
+		for i, m := range sess.Monitors {
+			pics[i] = curtain.Picture{X: m.DesktopX, Y: m.DesktopY, Image: imgs[i]}
+		}
+		return pics, nil
+	})
+	if err != nil {
+		return err
+	}
+	st := &overlayState{kind: kind}
+	gone := func() { // closed by hand, or time's up
+		s.mu.Lock()
+		mine := s.overlay == st
+		s.mu.Unlock()
+		if mine {
+			s.endOverlay(true)
+		}
+	}
+	c, err := curtain.Show(v.([]curtain.Picture), gone)
+	if err != nil {
+		return err
+	}
+	st.curtain = c
+	st.timer = time.AfterFunc(ttl, gone)
+	s.mu.Lock()
+	s.overlay = st
+	s.mu.Unlock()
+	if c.Closed() {
+		gone() // Esc before it was noted down
+	}
+	s.events.publish("overlay")
+	return nil
+}
+
+// endCurtain ends the overlay if it is a curtain.
+func (s *Server) endCurtain() {
+	s.mu.Lock()
+	up := s.overlay != nil && s.overlay.curtain != nil
+	s.mu.Unlock()
+	if up {
+		s.endOverlay(true)
+	}
+}
+
+// overlayKind is what is up ("" = nothing).
+func (s *Server) overlayKind() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.overlay == nil {
+		return ""
+	}
+	return s.overlay.kind
 }
 
 // endOverlay removes the overlay; restore puts the saved wallpaper back
@@ -70,6 +152,11 @@ func (s *Server) endOverlay(restore bool) {
 	}
 	if st.timer != nil {
 		st.timer.Stop()
+	}
+	if st.curtain != nil {
+		st.curtain.Close()
+		s.events.publish("overlay")
+		return
 	}
 	if restore {
 		s.session(func(sess *app.Session) (any, error) { return nil, sess.RestoreWallpaper(st.saved) })

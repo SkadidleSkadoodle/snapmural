@@ -1,13 +1,15 @@
 // Live (animated ASCII) wallpaper in the editor. The Layout tab follows what
 // is on the desktop: with a live wallpaper on, it is the layout editor with
 // the scene's whole canvas running behind the monitors (#liveBg, the page in
-// editor mode), framed with the image tools ("Move scene" off moves the
-// monitors instead); framing changes show on the desktop as you drag. The side
-// panel has the scene's details, its settings, its look (colour theme,
-// character set), day and night scenes, and a snapshot picker. The Library
+// editor mode), positioned with the image tools (Edit position); that shows on
+// the desktop as you drag. The side
+// panel has the scene's settings and look (colour theme, character set), which
+// save by themselves with undo and earlier versions, its position, day and
+// night scenes, its details, and a snapshot picker. The Library
 // has Live wallpapers and Live favourites folders.
-const LV = { st: null, scenes: [], on: false, code: null, snapQ: [], snapping: null, moveWas: false,
-  schema: {}, vals: {}, err: {}, bgKey: "", viewPending: false, pushTimer: 0, saveTimer: 0, lastPush: "",
+const LV = { st: null, scenes: [], on: false, code: null, snapQ: [], snapping: null,
+  schema: {}, vals: {}, err: {}, bgKey: "", viewPending: false, pushTimer: 0, lastPush: "",
+  saves: {}, hist: {}, seq: 0, got: 0, // saving and undo of settings, per scene; order of status requests
   preview: null, wasEnabled: null }; // preview: "live" or "image" shown in the editor instead of what is on the desktop
 
 const THEME_NAMES = [["", "Scene's own colours"], ["phosphor", "Green phosphor"], ["amber", "Amber"], ["ice", "Ice"], ["mono", "Mono"],
@@ -21,7 +23,13 @@ const bgFrame = () => $("#liveBg");
 const tellBg = (msg) => { const f = bgFrame(); if (f && f.contentWindow) f.contentWindow.postMessage(msg, location.origin); };
 
 async function liveLoadScenes() {
-  try { LV.st = await api("/api/live"); LV.scenes = LV.st.scenes || []; } catch (e) { LV.scenes = []; }
+  const seq = ++LV.seq, revs = liveRevs();
+  try {
+    const st = await api("/api/live");
+    if (seq < LV.got) return LV.st; // a newer answer is already in
+    LV.got = seq; LV.st = st; LV.scenes = st.scenes || [];
+    liveAdopt(revs);
+  } catch (e) { if (!LV.st) LV.scenes = []; }
   // the desktop switched between a live and a still wallpaper: drop any preview
   if (LV.st && LV.st.enabled !== LV.wasEnabled) { LV.wasEnabled = LV.st.enabled; LV.preview = null; }
   return LV.st;
@@ -115,12 +123,7 @@ function livePushFrame() {
 async function liveEnter() {
   LV.on = true;
   $("#tab-layout").classList.add("live-mode");
-  LV.moveWas = S.moveImg;
-  S.moveImg = true; // the monitors are locked; dragging moves the scene
-  $("#canvas").classList.add("moving-img");
-  $("#btnMoveImg").classList.add("on");
-  $("#btnMoveImg").textContent = "Move scene";
-  $("#btnResetImg").textContent = "Reset framing";
+  setEdit(null); // locked, like an image
   // The animation follows the active layout, so frame against that one.
   if (S.status && S.view !== S.status.activeLayout && !isDirty()) { S.view = S.status.activeLayout; S.cur = {}; await loadLayout(); }
   liveRefresh();
@@ -131,14 +134,10 @@ function liveLeave() {
   const f = S.frames["live:" + (LV.st && LV.st.scene)], saved = f && S.framesSaved["live:" + f.scene];
   if (f && saved && frameDiff(f, saved)) { Object.assign(f, saved); livePushFrame(); }
   LV.on = false;
+  S.edit = null; S.moveImg = false; S.undo = [];
   $("#tab-layout").classList.remove("live-mode");
   $("#liveCode").classList.add("hidden");
   liveForgetFrames();
-  S.moveImg = LV.moveWas;
-  $("#canvas").classList.toggle("moving-img", S.moveImg);
-  $("#btnMoveImg").classList.toggle("on", S.moveImg);
-  $("#btnMoveImg").textContent = "Move image";
-  $("#btnResetImg").textContent = "Reset image";
   liveSetBg("");
   LV.fitFor = null;
   fit(); render();
@@ -153,9 +152,6 @@ function liveTab(active) {
 function liveRefresh() {
   const st = LV.st;
   if (!st) return;
-  $("#liveFps").value = String(st.fps || 0);
-  $("#liveChar").value = st.charMM || "";
-  $("#liveChar").placeholder = "auto";
   if (!LV.on) return;
   liveSetBg(st.scene);
   // refit only when the scene changes; a settings save must not move the view
@@ -179,65 +175,296 @@ async function livePick(name) {
 }
 
 // ---- settings ---------------------------------------------------------------------------
+//
+// Every change shows in the editor at once, is saved by itself a moment later
+// and goes to the desktop with that save. The bar at the top of the panel says
+// which of those has happened, and has undo, redo and earlier versions.
 
-// The scene's settings: its declared defaults, then what was saved, then edits.
+const LOOK = { _theme: { label: "Colours", default: "" }, _tintA: { label: "Dark", default: "#0a3d2a" }, _tintB: { label: "Bright", default: "#c8ffe0" },
+  _charset: { label: "Characters", default: "" }, _cellMM: { label: "Detail", default: 0 } };
+const CELL_NAMES = [["0", "Scene's own"], ["3", "3 mm"], ["2.5", "2.5 mm (more detail)"], ["2", "2 mm (high, more GPU)"], ["1.6", "1.6 mm (very high)"], ["1.3", "1.3 mm (maximum, heavy)"]];
+
+const canon = (o) => JSON.stringify(Object.keys(o || {}).sort().map((k) => [k, o[k]]));
+const store = {
+  get(k, d) { try { const v = JSON.parse(localStorage.getItem("spanwall." + k)); return v === null ? d : v; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("spanwall." + k, JSON.stringify(v)); } catch (e) { /* private window */ } },
+};
+
+// The scene's settings that were changed from its own (the rest use its defaults).
 function liveValues(name) {
   if (!LV.vals[name]) LV.vals[name] = Object.assign({}, (LV.st && LV.st.params && LV.st.params[name]) || {});
   return LV.vals[name];
 }
+const liveDecl = (name, k) => LOOK[k] || ((LV.schema[name] || {}).params || {})[k];
+const liveValIn = (name, vals, k) => { const v = k in vals ? vals[k] : (liveDecl(name, k) || {}).default; return k === "_cellMM" ? +v || 0 : v; };
+const liveVal = (name, k) => liveValIn(name, liveValues(name), k);
+const sameVal = (a, b) => a === b || (typeof a === "number" && typeof b === "number" ? Math.abs(a - b) < 1e-9 : String(a ?? "") === String(b ?? ""));
 
-function liveParamChanged(name) {
-  const vals = liveValues(name);
-  tellBg({ type: "params", params: vals }); // the editor's view at once
-  clearTimeout(LV.saveTimer);
-  LV.saveTimer = setTimeout(() => api("/api/live/params", { scene: name, params: vals }).catch(fail), 350); // saved, and on the desktop
+// What a value is called in the panel.
+function liveSay(name, k, v) {
+  const d = liveDecl(name, k) || {}, pick = (list) => (list.find(([x]) => x === String(v || (k === "_cellMM" ? 0 : ""))) || [0, String(v)])[1];
+  if (k === "_theme") return pick(THEME_NAMES);
+  if (k === "_charset") return pick(CHARSET_NAMES);
+  if (k === "_cellMM") return pick(CELL_NAMES);
+  if (d.type === "toggle") return v ? "on" : "off";
+  return typeof v === "number" ? num(v) : String(v ?? "") || "empty";
+}
+const num = (v) => String(+(+v).toFixed(4));
+
+// Which settings differ between two sets of values (settings the scene no longer has don't count).
+function liveDiff(name, a, b) {
+  const keys = [...Object.keys((LV.schema[name] || {}).params || {}), ...Object.keys(LOOK)];
+  const custom = [a, b].some((x) => liveValIn(name, x, "_theme") === "custom");
+  return keys.filter((k) => (custom || !k.startsWith("_tint")) && !sameVal(liveValIn(name, a, k), liveValIn(name, b, k)));
+}
+const liveEdited = (name) => liveDiff(name, liveValues(name), {});
+const liveLabel = (name, k) => (liveDecl(name, k) || {}).label || k;
+function liveSayAll(name, keys, vals, max = 3) {
+  const said = keys.slice(0, max).map((k) => `${liveLabel(name, k)}: ${liveSay(name, k, liveValIn(name, vals, k))}`);
+  return said.join(", ") + (keys.length > max ? ` and ${keys.length - max} more` : "");
+}
+
+// Saving. One request at a time for each scene, always with the newest values;
+// a failed save keeps the values and tries again.
+const liveSaver = (name) => LV.saves[name] || (LV.saves[name] = { timer: 0, busy: false, want: false, err: "", at: 0, rev: 0 });
+const livePending = (name) => { const s = LV.saves[name]; return !!s && (s.busy || s.want); };
+
+function liveCommit(name) { // after LV.vals[name] changed
+  const s = liveSaver(name);
+  s.rev++; s.want = true; s.err = "";
+  if (LV.st && LV.st.scene === name) tellBg({ type: "params", params: liveValues(name) }); // the editor's view at once
+  clearTimeout(s.timer);
+  s.timer = setTimeout(() => liveSend(name), 300);
+  liveSyncControls();
+}
+
+async function liveSend(name) {
+  const s = liveSaver(name);
+  clearTimeout(s.timer);
+  if (s.busy || !s.want) return;
+  s.want = false; s.busy = true; liveShowSaved();
+  try { await api("/api/live/params", { scene: name, params: liveValues(name) }); s.err = ""; s.at = Date.now(); }
+  catch (e) { s.err = e.message || "Spanwall isn't answering"; s.want = true; s.timer = setTimeout(() => liveSend(name), 4000); }
+  s.busy = false;
+  if (s.want && !s.err) liveSend(name);
+  liveShowSaved();
+  if (!s.err && !s.want) setTimeout(liveShowSaved, 3600); // "just saved" settles down
+}
+addEventListener("pagehide", () => { // closing the tab right after a change still saves it
+  for (const [name, s] of Object.entries(LV.saves)) if (s.want) fetch("/api/live/params", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene: name, params: liveValues(name) }), keepalive: true });
+});
+
+// Settings changed somewhere else (Claude, another tab): take them over, unless
+// something was edited here since the request for them went out.
+const liveRevs = () => Object.fromEntries(Object.keys(LV.vals).map((n) => [n, livePending(n) ? -1 : liveSaver(n).rev]));
+function liveAdopt(revs) {
+  for (const name of Object.keys(LV.vals)) {
+    if (!(name in revs) || livePending(name) || liveSaver(name).rev !== revs[name]) continue;
+    const theirs = (LV.st.params && LV.st.params[name]) || {};
+    if (canon(theirs) === canon(LV.vals[name])) continue;
+    liveRemember(name, null);
+    LV.vals[name] = Object.assign({}, theirs); liveSaver(name).rev++;
+    if (LV.st.scene === name) { tellBg({ type: "params", params: theirs }); liveSyncControls(); }
+  }
+}
+
+// Undo. Dragging one slider is one step.
+const liveHist = (name) => LV.hist[name] || (LV.hist[name] = { undo: [], redo: [], key: null, at: 0, edited: 0 });
+
+function liveRemember(name, key) {
+  const h = liveHist(name), now = Date.now(), vals = Object.assign({}, liveValues(name));
+  if (key !== null && h.key === key && now - h.at < 900) { h.at = now; return; }
+  h.undo.push(vals); if (h.undo.length > 100) h.undo.shift();
+  h.redo = []; h.key = key; h.at = now;
+  // Earlier versions, kept in this browser: how it was before each sitting.
+  if (now - h.edited > 10 * 60e3 && liveDiff(name, vals, {}).length) {
+    const all = store.get("versions", {}), list = (all[name] || []).filter((v) => canon(v.vals) !== canon(vals));
+    all[name] = [{ at: now, vals }, ...list].slice(0, 6);
+    store.set("versions", all);
+  }
+  h.edited = now;
+}
+
+function liveStep(from, to, word) {
+  const name = LV.st && LV.st.scene, h = name && liveHist(name);
+  if (!h || !h[from].length) return;
+  const was = Object.assign({}, liveValues(name)), next = h[from].pop();
+  h[to].push(was); h.key = null; h.edited = Date.now();
+  LV.vals[name] = next; liveCommit(name);
+  const d = liveDiff(name, was, next);
+  toast(d.length ? `${word} ${liveSayAll(name, d, next)}` : `${word} the last change`);
+  liveFlash(d);
+}
+const liveUndo = () => liveStep("undo", "redo", "Undone.");
+const liveRedo = () => liveStep("redo", "undo", "Redone.");
+
+// Replace all values: an earlier version, or {} for the original.
+function liveUse(name, vals, msg) {
+  const d = liveDiff(name, liveValues(name), vals);
+  liveRemember(name, null);
+  LV.vals[name] = Object.assign({}, vals); liveCommit(name);
+  toast(msg, false, { label: "Undo", run: liveUndo });
+  liveFlash(d);
+}
+
+function liveChange(name, k, v) {
+  if (sameVal(liveVal(name, k), v)) return;
+  liveRemember(name, k);
+  liveValues(name)[k] = v; liveCommit(name);
+}
+
+function liveResetOne(name, k) {
+  liveRemember(name, null);
+  delete liveValues(name)[k]; liveCommit(name);
+  liveFlash([k]);
+}
+
+function liveFlash(keys) { // where the change happened
+  for (const k of keys) {
+    const el = $(`#side [data-set="${CSS.escape(k)}"]`);
+    if (!el) continue;
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+  }
+}
+
+function liveSetRow(k, d) {
+  const id = `lp-${esc(k)}`, key = esc(k), label = esc(d.label || k);
+  const head = `<label for="${id}">${label}</label><button class="back" data-lback="${key}" aria-label="Reset ${label}">↺</button>`;
+  const row = (kind, control, attrs = "") => `<div class="set ${kind}" data-set="${key}" ${attrs}>${head}${control}</div>`;
+  const options = (list) => list.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  switch (d.type) {
+    case "range": {
+      const min = d.min ?? 0, max = d.max ?? 1, p = Math.max(0, Math.min(1, (d.default - min) / (max - min || 1)));
+      return row("range", `<input class="num" type="text" inputmode="decimal" data-num="${key}" aria-label="${label}, type a value" title="Type any value, even outside the slider's range">
+        <span class="track" style="--def:${p}"><input id="${id}" type="range" data-lp="${key}" min="${min}" max="${max}" step="${d.step ?? 0.01}"></span>`);
+    }
+    case "color": return row("", `<input id="${id}" type="color" data-lp="${key}">`);
+    case "toggle": return row("", `<input id="${id}" type="checkbox" role="switch" data-lp="${key}">`);
+    case "select": return row("list", `<select id="${id}" data-lp="${key}">${options((d.options || []).map((o) => [o, o]))}</select>`);
+    case "list": return row("list", `<select id="${id}" data-lp="${key}">${options(d.list)}</select>`, d.title ? `title="${esc(d.title)}"` : "");
+    default: return row("list", `<input id="${id}" type="text" data-lp="${key}" spellcheck="false">`);
+  }
+}
+
+// Values into the controls, reset buttons, counts. The rows themselves are only
+// built again when the scene or its list of settings changes.
+function liveSyncControls() {
+  const name = LV.st && LV.st.scene, side = $("#side");
+  if (!LV.on || !name || side.dataset.mode !== "live") return;
+  for (const row of $$("[data-set]", side)) {
+    const k = row.dataset.set, d = liveDecl(name, k);
+    if (!d) continue;
+    const v = liveVal(name, k), el = $("[data-lp]", row), n = $("[data-num]", row), edited = !sameVal(v, liveValIn(name, {}, k));
+    if (el.type === "checkbox") el.checked = !!v;
+    else if (el.value !== String(v ?? "") && !(el.type === "text" && el === document.activeElement)) {
+      if (el.tagName === "SELECT" && ![...el.options].some((o) => o.value === String(v ?? ""))) el.add(new Option(`${v} (custom)`, String(v))); // set from outside the panel
+      el.value = String(v ?? "");
+    }
+    if (n && n !== document.activeElement) n.value = num(v);
+    if (el.type === "range") $(".track", row).style.setProperty("--at", Math.max(0, Math.min(1, (v - el.min) / (el.max - el.min || 1))));
+    row.classList.toggle("edited", edited);
+    const b = $("[data-lback]", row);
+    b.title = `Back to the original: ${liveSay(name, k, liveValIn(name, {}, k))}`; b.disabled = !edited;
+    if (k === "_tintA" || k === "_tintB") row.classList.toggle("hidden", liveVal(name, "_theme") !== "custom");
+  }
+  const edited = liveEdited(name);
+  for (const s of $$("[data-count]", side)) {
+    const c = edited.filter((k) => (s.dataset.count === "look") === (k in LOOK)).length;
+    s.textContent = c ? `${c} changed` : "";
+  }
+  liveShowSaved();
+}
+
+// The bar: is it saved, is it on the desktop, and the ways back.
+function liveShowSaved() {
+  const bar = $("#liveBar"), st = LV.st;
+  if (!bar || !st || !LV.on) return;
+  const name = st.scene, s = liveSaver(name), h = liveHist(name), edited = liveEdited(name);
+  const on = st.enabled && st.running, fresh = s.at && Date.now() - s.at < 3500;
+  const [state, text] = s.err ? ["error", "Not saved yet"] : s.busy || s.want ? ["saving", "Saving…"] :
+    [fresh ? "fresh" : "saved", on ? (fresh ? "Saved and on your desktop" : "Saved, on your desktop") : st.enabled ? "Saved, the desktop is starting" : "Saved, not on your desktop"];
+  bar.dataset.state = state;
+  const say = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+  say($("#liveSaved"), text);
+  say($("#liveSavedMore"), s.err ? `${s.err}. Your change is kept here and tried again.` : edited.length ? `${edited.length} setting${edited.length > 1 ? "s" : ""} changed from the original` : "Everything is at its original setting");
+  $("#liveRetry").classList.toggle("hidden", !s.err);
+  const next = (list, word) => { const v = list[list.length - 1], d = v && liveDiff(name, liveValues(name), v); return !v ? `Nothing to ${word}` : `${word[0].toUpperCase() + word.slice(1)}: ${d.length ? liveSayAll(name, d, v) : "last change"}`; };
+  $("#liveUndo").disabled = !h.undo.length; $("#liveUndo").title = next(h.undo, "undo") + " (Ctrl+Z)";
+  $("#liveRedo").disabled = !h.redo.length; $("#liveRedo").title = next(h.redo, "redo") + " (Ctrl+Y)";
+  $("#liveOriginal").disabled = !edited.length;
+  if (!$("#liveVersions").classList.contains("hidden")) liveShowVersions();
+}
+
+const liveWhen = (at) => { const d = new Date(at), today = new Date().toDateString() === d.toDateString(); return (today ? "Today" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" })) + " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); };
+
+function liveShowVersions() {
+  const name = LV.st.scene, now = liveValues(name), list = store.get("versions", {})[name] || [];
+  const row = (id, title, vals) => {
+    const same = !liveDiff(name, now, vals).length, d = liveDiff(name, vals, {});
+    return `<button data-lver="${id}" ${same ? "disabled" : ""}><b>${esc(title)}${same ? " (in use)" : ""}</b><span>${d.length ? esc(liveSayAll(name, d, vals, 4)) : "As the scene was made"}</span></button>`;
+  };
+  put($("#liveVersions"), list.map((v, i) => row(i, `Before your changes, ${liveWhen(v.at)}`, v.vals)).join("") + row("original", "Original", {}) +
+    (list.length ? "" : `<div class="note">When you change something, how it was before is kept here.</div>`));
+}
+function liveToggleVersions(show) {
+  const box = $("#liveVersions"); if (!box) return;
+  box.classList.toggle("hidden", !show); $("#liveHistory").setAttribute("aria-expanded", String(!!show));
+  if (show) liveShowVersions();
 }
 
 function liveSettingsHTML(name) {
-  const sc = LV.schema[name], vals = liveValues(name);
-  const ctl = (k, d) => {
-    const v = k in vals ? vals[k] : d.default, label = esc(d.label || k), id = `lp-${k}`;
-    switch (d.type) {
-      case "range": return `<label class="set" for="${id}"><span>${label}</span><b class="num" data-num="${esc(k)}" title="Double-click to type any value, even outside the slider's range">${esc(v)}</b><input id="${id}" type="range" data-lp="${esc(k)}" min="${d.min ?? 0}" max="${d.max ?? 1}" step="${d.step ?? 0.01}" value="${esc(v)}"></label>`;
-      case "color": return `<label class="set" for="${id}"><span>${label}</span><input id="${id}" type="color" data-lp="${esc(k)}" value="${esc(v)}"></label>`;
-      case "toggle": return `<label class="set" for="${id}"><span>${label}</span><input id="${id}" type="checkbox" data-lp="${esc(k)}" ${v ? "checked" : ""}></label>`;
-      case "select": return `<label class="set" for="${id}"><span>${label}</span><select id="${id}" data-lp="${esc(k)}">${(d.options || []).map((o) => `<option ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></label>`;
-      default: return `<label class="set" for="${id}"><span>${label}</span><input id="${id}" type="text" data-lp="${esc(k)}" value="${esc(v ?? "")}" spellcheck="false"></label>`;
-    }
-  };
-  const own = sc ? Object.entries(sc.params || {}).map(([k, d]) => ctl(k, d)).join("") : `<div class="muted">Loading…</div>`;
-  const theme = vals._theme || "", cs = vals._charset || "";
-  return `<h4>Settings</h4>${own || `<div class="muted">This scene has no settings of its own.</div>`}
-    <h4>Look</h4>
-    <label class="set"><span>Colours</span><select data-lp="_theme">${THEME_NAMES.map(([v, l]) => `<option value="${v}" ${v === theme ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-    ${theme === "custom" ? `<label class="set"><span>Dark</span><input type="color" data-lp="_tintA" value="${esc(vals._tintA || "#0a3d2a")}"></label>
-      <label class="set"><span>Bright</span><input type="color" data-lp="_tintB" value="${esc(vals._tintB || "#c8ffe0")}"></label>` : ""}
-    <label class="set" title="Smaller characters show more detail and cost more to draw"><span>Detail (character size)</span><select data-lp="_cellMM">${[["", "Scene's own"], ["3", "3 mm"], ["2.5", "2.5 mm (more detail)"], ["2", "2 mm (high, more GPU)"], ["1.6", "1.6 mm (very high)"], ["1.3", "1.3 mm (maximum, heavy)"]].map(([v, l]) => `<option value="${v}" ${String(vals._cellMM || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-    <label class="set"><span>Characters</span><select data-lp="_charset">${CHARSET_NAMES.map(([v, l]) => `<option value="${v}" ${v === cs ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-    <div class="row"><button data-lside="resetparams" title="Back to the scene's own settings and look">Reset settings</button></div>`;
+  const sc = LV.schema[name];
+  return !sc ? `<div class="muted">Loading…</div>` : Object.entries(sc.params || {}).map(([k, d]) => liveSetRow(k, d)).join("") || `<div class="muted">This scene has no settings of its own.</div>`;
 }
+const liveLookHTML = () => liveSetRow("_theme", { ...LOOK._theme, type: "list", list: THEME_NAMES }) + liveSetRow("_tintA", { ...LOOK._tintA, type: "color" }) + liveSetRow("_tintB", { ...LOOK._tintB, type: "color" }) +
+  liveSetRow("_charset", { ...LOOK._charset, type: "list", list: CHARSET_NAMES }) +
+  liveSetRow("_cellMM", { ...LOOK._cellMM, type: "list", list: CELL_NAMES, title: "Smaller characters show more detail and cost more to draw" });
 
 function liveScheduleHTML() {
   const st = LV.st, sc = st.schedule || {}, opts = (sel) => `<option value="">(none)</option>` + LV.scenes.map((x) => `<option value="${esc(x.name)}" ${x.name === sel ? "selected" : ""}>${esc(x.title)}</option>`).join("");
   const now = st.period ? `It is ${st.period} now (${st.periodMode === "theme" ? "Windows light and dark mode" : "sunrise and sunset"}).` :
     "Set your location or choose light and dark mode in Settings > Day and night.";
-  return `<h4>Day and night</h4>
-    <label class="set"><span>Switch scenes by day and night</span><input type="checkbox" data-lsched="enabled" ${sc.enabled ? "checked" : ""}></label>
-    <label class="set"><span>Day</span><select data-lsched="day">${opts(sc.day)}</select></label>
-    <label class="set"><span>Night</span><select data-lsched="night">${opts(sc.night)}</select></label>
+  return `<div class="set"><label for="lsOn">Switch scenes by day and night</label><input id="lsOn" type="checkbox" role="switch" data-lsched="enabled" ${sc.enabled ? "checked" : ""}></div>
+    <div class="set list"><label for="lsDay">Day</label><select id="lsDay" data-lsched="day">${opts(sc.day)}</select></div>
+    <div class="set list"><label for="lsNight">Night</label><select id="lsNight" data-lsched="night">${opts(sc.night)}</select></div>
     <div class="note">${esc(now)}</div>`;
 }
 
+function liveAllHTML() {
+  const st = LV.st;
+  return `<div class="set list"><label for="liveFps">Frame rate</label><select id="liveFps" data-lall="fps">${[[0, "Each scene's own"], ...[10, 15, 20, 24, 30, 60].map((n) => [n, n + " fps"])].map(([v, l]) => `<option value="${v}" ${v === (st.fps || 0) ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+    <div class="set"><label for="liveChar">Character height, mm</label><input id="liveChar" class="num" type="text" inputmode="decimal" data-lall="charMM" placeholder="auto" value="${st.charMM || ""}"></div>
+    <div class="note">Used by every live wallpaper. Empty means each scene's own.</div>`;
+}
+
 // ---- side panel ---------------------------------------------------------------------------
+
+function liveSection(id, title, body, open = true) {
+  const o = store.get("sections", {});
+  return `<details class="sec" data-sec="${id}" ${(id in o ? o[id] : open) ? "open" : ""}><summary>${title}</summary><div class="secbody">${body}</div></details>`;
+}
 
 function liveRenderSide() {
   const side = $("#side"), st = LV.st;
   if (!st) { side.innerHTML = `<div class="empty">Loading…</div>`; return; }
   if (side.dataset.mode !== "live") {
     side.dataset.mode = "live"; side.dataset.for = ""; side.classList.add("live-side");
-    side.innerHTML = `<div class="sidetabs"><button data-ltab="settings">Settings</button><button data-ltab="scenes">Scenes</button></div>
-      <div data-lpane="settings"><div id="liveInfo"></div><div id="liveSettings"></div><div id="liveSched"></div></div>
-      <div data-lpane="scenes"><div id="livePicks" class="picks"></div>
+    side.innerHTML = `<div class="sidehead">
+        <div class="sidetabs"><button data-ltab="settings">Settings</button><button data-ltab="scenes">Scenes</button></div>
+        <div id="liveBar" class="livebar">
+          <div class="savestate" role="status" aria-live="polite"><i class="dot"></i><div><b id="liveSaved"></b><span id="liveSavedMore"></span></div><button id="liveRetry" class="hidden">Try now</button></div>
+          <div class="barbtns"><button id="liveUndo" aria-label="Undo">↶ Undo</button><button id="liveRedo" aria-label="Redo">↷ Redo</button><span class="grow"></span>
+            <button id="liveHistory" aria-expanded="false" aria-controls="liveVersions" title="How this scene was set before">Versions</button><button id="liveOriginal" title="Every setting of this scene back to how it was made. You can undo it.">Reset all</button></div>
+          <div id="liveVersions" class="versions hidden"></div>
+        </div></div>
+      <div data-lpane="settings"><div id="liveInfo"></div>
+        ${liveSection("scene", `This scene <span data-count="scene"></span>`, `<div id="liveSettings"></div>`)}
+        ${liveSection("look", `Colours and characters <span data-count="look"></span>`, liveLookHTML())}
+        ${liveSection("place", "Position on your desk", `<div id="livePlace"></div>`)}
+        ${liveSection("sched", "Day and night", `<div id="liveSched"></div>`, false)}
+        ${liveSection("all", "All live wallpapers", `<div id="liveAll"></div>`, false)}
+        ${liveSection("about", "Scene details and code", `<div id="liveAbout"></div>`, false)}</div>
+      <div data-lpane="scenes"><input id="liveFind" type="search" placeholder="Find a scene" aria-label="Find a scene" spellcheck="false"><div id="livePicks" class="picks"></div>
       <div class="note">Scenes are files in <span id="liveDirNote"></span>: edit them there, here, or ask Claude to write one. Favourites, bans and the slideshow are in Library &gt; Live wallpapers.</div></div>`;
   }
   liveShowTab();
@@ -249,110 +476,141 @@ function liveRenderSide() {
   const rel = f ? f.zoom / (f.def || 1.5) : 1; // 1 = the canvas at 1:1 on the monitors
   const fr = f ? imgRect(bbox(), f) : null;
   const p = st.page, err = LV.err[st.scene] || (on && p && p.error ? { message: p.error, line: p.line } : null);
+  put($("#liveInfo"), `<div class="scenehead"><h3>${esc(s.title)}</h3><button data-lrate="fav" data-n="${esc(s.name)}" class="star ${s.rating === "fav" ? "on" : ""}" aria-pressed="${s.rating === "fav"}" aria-label="Favourite" title="Favourite: comes up more often in the live slideshow">★</button></div>
+    <div class="id">${esc(s.description || "")}</div>
+    ${err ? `<div class="err">Error${err.line ? ` at line ${err.line}` : ""}: ${esc(err.message)}</div>` : ""}
+    ${st.enabled ? "" : `<div class="callout">Your desktop shows an image. Changes here only show in this preview.<button data-lside="show" class="primary">Show on desktop</button></div>`}`);
+  const moved = f && S.framesSaved["live:" + st.scene] && frameDiff(f, S.framesSaved["live:" + st.scene]);
+  const where = f ? `${rel.toFixed(2)}× zoom` + (fr ? `, moved ${Math.round(f.dx * fr.w)}, ${Math.round(f.dy * fr.h)} mm` : "") + (f.rotate ? `, turned ${r1(f.rotate)}°` : "") + (f.flipX || f.flipY ? ", mirrored" : "") : "Loading…";
+  const plain = f && !frameDiff(f, { zoom: f.def || 1.5, dx: 0, dy: 0 });
+  put($("#livePlace"), `<div class="placestate ${moved ? "moved" : ""}"><b>${moved ? "Changed, not saved yet" : "Saved"}</b><span>${esc(where)}</span></div>
+    ${S.edit === "image" ? `<div class="note">Editing now. Your desktop follows along, and goes back if you press Cancel.</div>` :
+    `<div class="row"><button data-lplace="edit" ${f ? "" : "disabled"}>Edit position</button><button data-lplace="reset" ${plain || !f ? "disabled" : ""} title="The original size, centred. You can look first: nothing is kept until you press Save.">Back to original</button></div>`}`);
   const kv = [
-    ["Desktop", on ? "showing this scene" : st.enabled ? "starting…" : "preview: an image is on the desktop"],
+    ["Desktop", on ? "showing this scene" : st.enabled ? "starting…" : "showing an image"],
     ["Frame rate", `${fps} fps` + (st.fps ? ` (scene's own ${s.fps || 30})` : " (scene's own)")],
     ["Characters", `${(ch * rel).toFixed(1)} mm tall on screen` + (Math.abs(rel - 1) > 0.005 ? ` (${ch} mm at 1:1)` : "")],
     f ? ["Canvas", `${Math.round(f.w)} × ${Math.round(f.h)} mm, ${(f.w / Math.max(1, bbox().w)).toFixed(1)}× your monitors`] : null,
-    f ? ["Framing", `${rel.toFixed(2)}× zoom` + (fr ? `, moved ${Math.round(f.dx * fr.w)}, ${Math.round(f.dy * fr.h)} mm` : "") + (f.rotate ? `, turned ${f.rotate}°` : "") + (f.flipX || f.flipY ? ", mirrored" : "")] : null,
     on && p && p.fps !== undefined ? ["Running", `${p.fps} fps, ${p.ms} ms a frame, ${p.cols}×${p.rows} characters`] : null,
+    ["File", `${s.file || s.name + ".js"} (${s.user ? (s.builtin ? "edited built-in" : "yours") : "built in"})`],
   ].filter(Boolean);
-  $("#liveInfo").innerHTML = `<h3>${esc(s.title)}</h3>
-    <div class="badges"><span class="badge">${s.user ? (s.builtin ? "edited built-in" : "yours") : "built in"}</span><span class="badge">${esc(s.file || s.name + ".js")}</span>${s.framed ? `<span class="badge">framed</span>` : ""}${on ? `<span class="badge on">on screen</span>` : ""}</div>
-    <div class="id">${esc(s.description || "")}</div>
-    ${err ? `<div class="err">Error${err.line ? ` at line ${err.line}` : ""}: ${esc(err.message)}</div>` : ""}
-    <div class="kv">${kv.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join("")}</div>
-    <div class="row rate"><button data-lrate="fav" data-n="${esc(s.name)}" class="${s.rating === "fav" ? "on" : ""}" title="Comes up more often in the live slideshow">★ Favourite</button>
-      <button data-lrate="ban" data-n="${esc(s.name)}" class="${s.rating === "ban" ? "on" : ""}" title="Never shown by the live slideshow">Ban</button></div>
-    <div class="row"><button data-lside="edit">Edit code</button><button data-lside="dup" title="Copy this scene under a new name to make it your own">Duplicate</button>${s.user ? `<button data-lside="del" class="danger" title="${s.builtin ? "Remove your edit and go back to the built-in scene" : "Delete this scene"}">${s.builtin ? "Revert" : "Delete"}</button>` : ""}${st.enabled ? "" : `<button data-lside="show" class="primary">Show on desktop</button>`}</div>
-    <div class="note">Drag the scene to move it, drag a corner or scroll to zoom, the curved arrows or [ ] to turn, H and V to mirror; the desktop follows as you drag. Save &amp; apply to keep it.</div>`;
-  const setKey = st.scene + JSON.stringify(LV.schema[st.scene] || null) + (liveValues(st.scene)._theme || "");
-  const sets = $("#liveSettings");
-  if (sets.dataset.key !== setKey && !sets.contains(document.activeElement)) { sets.dataset.key = setKey; sets.innerHTML = liveSettingsHTML(st.scene); }
-  const schedKey = JSON.stringify([st.schedule, st.period, LV.scenes.map((x) => x.name + x.title)]);
-  const sch = $("#liveSched");
-  if (sch.dataset.key !== schedKey && !sch.contains(document.activeElement)) { sch.dataset.key = schedKey; sch.innerHTML = liveScheduleHTML(); }
-  const key = LV.scenes.map((x) => x.name + x.version + x.thumb + x.rating).join() + st.scene;
-  const picks = $("#livePicks");
-  if (picks.dataset.key !== key) {
-    picks.dataset.key = key;
-    picks.innerHTML = LV.scenes.map((x) => `<button class="pick ${x.name === st.scene ? "sel" : ""} ${x.rating === "ban" ? "banned" : ""}" data-lpick="${esc(x.name)}" title="${esc(x.description || "")}">` +
-      (x.thumb ? `<img loading="lazy" src="/api/live/thumb?name=${encodeURIComponent(x.name)}&v=${encodeURIComponent(x.version)}">` : `<div class="pending">snapshot…</div>`) +
-      `<span>${x.rating === "fav" ? "★ " : ""}${esc(x.title)}</span></button>`).join("");
-    for (const x of LV.scenes) if (!x.thumb) liveSnap(x.name);
+  put($("#liveAbout"), `<div class="kv">${kv.map(([k, v]) => `<span>${esc(k)}</span><span>${esc(v)}</span>`).join("")}</div>
+    <div class="row"><button data-lside="edit">Edit code</button><button data-lside="dup" title="Copy this scene under a new name to make it your own">Duplicate</button>
+      <button data-lrate="ban" data-n="${esc(s.name)}" class="${s.rating === "ban" ? "on" : ""}" aria-pressed="${s.rating === "ban"}" title="Never shown by the live slideshow">${s.rating === "ban" ? "Skipped in slideshow" : "Skip in slideshow"}</button>
+      ${s.user ? `<button data-lside="del" class="danger" title="${s.builtin ? "Remove your edit and go back to the built-in scene" : "Delete this scene"}">${s.builtin ? "Revert to built-in" : "Delete"}</button>` : ""}</div>`);
+  const sets = $("#liveSettings"), setKey = st.scene + JSON.stringify(LV.schema[st.scene] || null);
+  if (sets.dataset.key !== setKey) {
+    if (sets.dataset.scene !== st.scene) { sets.dataset.scene = st.scene; side.scrollTop = 0; liveToggleVersions(false); }
+    sets.dataset.key = setKey; sets.innerHTML = liveSettingsHTML(st.scene);
   }
+  liveSyncControls();
+  for (const [id, html] of [["liveSched", liveScheduleHTML()], ["liveAll", liveAllHTML()]]) { const el = $("#" + id); if (!el.contains(document.activeElement) || document.activeElement.type === "checkbox") put(el, html); }
+  const q = $("#liveFind").value.trim().toLowerCase(), found = LV.scenes.filter((x) => !q || (x.title + " " + x.name + " " + (x.description || "")).toLowerCase().includes(q));
+  put($("#livePicks"), found.map((x) => `<button class="pick ${x.name === st.scene ? "sel" : ""} ${x.rating === "ban" ? "banned" : ""}" data-lpick="${esc(x.name)}" title="${esc(x.description || "")}">` +
+    (x.thumb ? `<img loading="lazy" alt="" src="/api/live/thumb?name=${encodeURIComponent(x.name)}&v=${encodeURIComponent(x.version)}">` : `<div class="pending">snapshot…</div>`) +
+    `<span>${x.rating === "fav" ? "★ " : ""}${esc(x.title)}</span></button>`).join("") || `<div class="muted">No scene matches.</div>`);
+  for (const x of LV.scenes) if (!x.thumb) liveSnap(x.name);
 }
 
 function liveShowTab() {
   let t = "settings";
   try { t = localStorage.getItem("spanwall.liveTab") || t; } catch (e) { /* ignore */ }
-  for (const b of $$("[data-ltab]")) b.classList.toggle("active", b.dataset.ltab === t);
+  for (const b of $$("[data-ltab]")) { b.classList.toggle("active", b.dataset.ltab === t); b.setAttribute("aria-pressed", String(b.dataset.ltab === t)); }
   for (const p of $$("[data-lpane]")) p.classList.toggle("hidden", p.dataset.lpane !== t);
+  $("#liveBar").classList.toggle("hidden", t !== "settings");
 }
 
 $("#side").addEventListener("click", async (e) => {
   if (!LV.on) return;
-  const tb = e.target.closest("[data-ltab]");
-  if (tb) { try { localStorage.setItem("spanwall.liveTab", tb.dataset.ltab); } catch (err) { /* ignore */ } liveShowTab(); return; }
-  const pk = e.target.closest("[data-lpick]"), sd = e.target.closest("[data-lside]"), rt = e.target.closest("[data-lrate]");
+  const on = (sel) => e.target.closest(sel), name = LV.st.scene;
+  const tb = on("[data-ltab]");
+  if (tb) { try { localStorage.setItem("spanwall.liveTab", tb.dataset.ltab); } catch (err) { /* ignore */ } liveShowTab(); $("#side").scrollTop = 0; return; }
+  if (on("#liveUndo")) return liveUndo();
+  if (on("#liveRedo")) return liveRedo();
+  if (on("#liveRetry")) return void liveSend(name);
+  if (on("#liveHistory")) return liveToggleVersions($("#liveVersions").classList.contains("hidden"));
+  if (on("#liveOriginal")) return liveUse(name, {}, "Every setting is back to the original.");
+  const back = on("[data-lback]"), ver = on("[data-lver]"), place = on("[data-lplace]");
+  if (back) return liveResetOne(name, back.dataset.lback);
+  if (ver) {
+    const v = ver.dataset.lver === "original" ? { vals: {} } : (store.get("versions", {})[name] || [])[+ver.dataset.lver];
+    if (v) liveUse(name, v.vals, ver.dataset.lver === "original" ? "Every setting is back to the original." : `Back to how it was, ${liveWhen(v.at)}.`);
+    return liveToggleVersions(false);
+  }
+  if (place) { setEdit("image"); if (place.dataset.lplace === "reset") $("#btnResetImg").click(); return; }
+  const pk = on("[data-lpick]"), sd = on("[data-lside]"), rt = on("[data-lrate]");
   try {
     if (pk) { await livePick(pk.dataset.lpick); try { localStorage.setItem("spanwall.liveTab", "settings"); } catch (err) { /* ignore */ } liveShowTab(); }
-    else if (sd && sd.dataset.lside === "edit") await liveOpenCode(LV.st.scene);
-    else if (sd && sd.dataset.lside === "dup") await liveDuplicate(LV.st.scene);
-    else if (sd && sd.dataset.lside === "del") await liveDelete(LV.st.scene);
+    else if (sd && sd.dataset.lside === "edit") await liveOpenCode(name);
+    else if (sd && sd.dataset.lside === "dup") await liveDuplicate(name);
+    else if (sd && sd.dataset.lside === "del") await liveDelete(name);
     else if (sd && sd.dataset.lside === "show") await liveSet({ enabled: true }, "Showing on the desktop");
-    else if (sd && sd.dataset.lside === "resetparams") {
-      LV.vals[LV.st.scene] = {}; $("#liveSettings").dataset.key = "";
-      tellBg({ type: "params", params: {} });
-      await api("/api/live/params", { scene: LV.st.scene, params: {} });
-      await liveLoadScenes(); render();
-    } else if (rt) await liveRate(rt.dataset.n, rt.dataset.lrate);
+    else if (rt) await liveRate(rt.dataset.n, rt.dataset.lrate);
   } catch (err) { fail(err); }
 });
 
+$("#side").addEventListener("toggle", (e) => { // remember which sections are open
+  const d = e.target.closest && e.target.closest("[data-sec]");
+  if (d) { const o = store.get("sections", {}); o[d.dataset.sec] = d.open; store.set("sections", o); }
+}, true);
+
 $("#side").addEventListener("input", (e) => {
+  if (!LV.on) return;
+  if (e.target.id === "liveFind") { liveRenderSide(); return; }
   const el = e.target.closest("[data-lp]");
-  if (!LV.on || !el) return;
-  const name = LV.st.scene, vals = liveValues(name), k = el.dataset.lp;
-  vals[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : k === "_cellMM" ? (+el.value || 0) : el.value;
-  if (el.type === "range") { const b = el.parentElement.querySelector("b"); if (b) b.textContent = el.value; }
-  if (k === "_theme") { $("#liveSettings").dataset.key = ""; render(); } // custom shows two more colours
-  liveParamChanged(name);
+  if (!el) return;
+  const name = LV.st.scene, k = el.dataset.lp, d = liveDecl(name, k) || {};
+  liveChange(name, k, el.type === "checkbox" ? el.checked : el.type === "range" || k === "_cellMM" ? +el.value : d.type === "select" ? (d.options || []).find((o) => String(o) === el.value) ?? el.value : el.value);
 });
 
-// Double-click a slider's number to type any value; the slider only covers the
-// usual range, the scene gets whatever you type.
-$("#side").addEventListener("dblclick", (e) => {
-  const b = e.target.closest("b.num");
-  if (!LV.on || !b) return;
-  e.preventDefault();
-  const k = b.dataset.num, name = LV.st.scene, slider = b.parentElement.querySelector("input[type=range]");
-  const inp = document.createElement("input");
-  inp.type = "number"; inp.step = "any"; inp.value = b.textContent; inp.className = "numedit";
-  b.replaceWith(inp); inp.focus(); inp.select();
-  let done = false;
-  const finish = (keep) => {
-    if (done) return; done = true;
-    const v = parseFloat(inp.value);
-    if (keep && isFinite(v)) {
-      liveValues(name)[k] = v;
-      if (slider) slider.value = String(v); // the slider shows its nearest end when out of range
-      b.textContent = String(v);
-      liveParamChanged(name);
-    }
-    inp.replaceWith(b);
-  };
-  inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); ev.stopPropagation(); });
-  inp.addEventListener("blur", () => finish(true));
+// The number beside a slider takes any value; the slider only covers the usual range.
+$("#side").addEventListener("focusin", (e) => { if (e.target.matches("input.num")) e.target.select(); });
+$("#side").addEventListener("keydown", (e) => {
+  const el = e.target;
+  if (!LV.on || !el.matches("input.num")) return;
+  if (e.key === "Enter") { el.blur(); return; }
+  if (e.key === "Escape") { el.value = el.dataset.num ? num(liveVal(LV.st.scene, el.dataset.num)) : LV.st.charMM || ""; el.blur(); return; }
+  const k = el.dataset.num, up = e.key === "ArrowUp", d = k && liveDecl(LV.st.scene, k);
+  if (d && (up || e.key === "ArrowDown")) {
+    e.preventDefault();
+    liveChange(LV.st.scene, k, +num(+liveVal(LV.st.scene, k) + (up ? 1 : -1) * (d.step ?? 0.01) * (e.shiftKey ? 10 : 1)));
+    el.value = num(liveVal(LV.st.scene, k));
+  }
 });
 
 $("#side").addEventListener("change", async (e) => {
-  const el = e.target.closest("[data-lsched]");
-  if (!LV.on || !el) return;
-  const box = $("#liveSched"), sc = { enabled: box.querySelector("[data-lsched=enabled]").checked,
-    day: box.querySelector("[data-lsched=day]").value, night: box.querySelector("[data-lsched=night]").value };
-  if (sc.enabled && !sc.day && !sc.night) { toast("Pick a day scene and a night scene", true); }
-  try { await liveSet({ schedule: sc }, sc.enabled ? "Day and night scenes on" : "Day and night scenes off"); } catch (err) { fail(err); }
+  if (!LV.on) return;
+  const el = e.target;
+  if (el.dataset.num) { // typed
+    const v = parseFloat(el.value.replace(",", "."));
+    if (isFinite(v)) liveChange(LV.st.scene, el.dataset.num, v); else toast("That isn't a number, so nothing changed", true);
+    el.value = num(liveVal(LV.st.scene, el.dataset.num));
+    return;
+  }
+  try {
+    if (el.dataset.lall) {
+      const k = el.dataset.lall, was = LV.st[k] || 0, v = el.value.trim() === "" ? 0 : parseFloat(el.value.replace(",", "."));
+      if (!isFinite(v) || v < 0 || (k === "charMM" && v > 40)) { el.value = was || ""; toast("Pick a height from 0 to 40 mm", true); return; }
+      if (v === was) return;
+      const set = async (x, msg, undo) => { if (k === "charMM" && !frameDirty()) liveForgetFrames(); await liveSet({ [k]: x }); toast(msg, false, undo); };
+      await set(v, `Saved for all live wallpapers: ${k === "fps" ? (v ? v + " fps" : "each scene's own frame rate") : v ? v + " mm characters" : "each scene's own characters"}`,
+        { label: "Undo", run: () => set(was, "Put back").catch(fail) });
+    } else if (el.dataset.lsched) {
+      const box = $("#liveSched"), was = Object.assign({ enabled: false, day: "", night: "" }, LV.st.schedule), sc = { enabled: box.querySelector("[data-lsched=enabled]").checked,
+        day: box.querySelector("[data-lsched=day]").value, night: box.querySelector("[data-lsched=night]").value };
+      await liveSet({ schedule: sc });
+      if (sc.enabled && !sc.day && !sc.night) toast("On. Now pick a day scene and a night scene.");
+      else toast(sc.enabled ? "Day and night scenes on" : "Saved. Day and night switching is off.", false, { label: "Undo", run: () => liveSet({ schedule: was }, "Put back").catch(fail) });
+    }
+  } catch (err) { fail(err); liveRenderSide(); }
+});
+
+addEventListener("keydown", (e) => { // Ctrl+Z and Ctrl+Y for settings, except while typing or positioning
+  if (!LV.on || S.edit || !(e.ctrlKey || e.metaKey) || e.altKey || !$("#tab-layout").classList.contains("active")) return;
+  const a = document.activeElement, k = e.key.toLowerCase();
+  if (a && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && !["range", "checkbox", "color"].includes(a.type)))) return;
+  if (k === "z" && !e.shiftKey) { e.preventDefault(); liveUndo(); }
+  else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); liveRedo(); }
 });
 
 async function liveRate(name, r) {
@@ -382,7 +640,7 @@ async function liveDelete(name) {
   if (!confirm(q)) return;
   await api("/api/live/delete", { name });
   toast(s.builtin ? `${s.title} is back to the built-in version` : `Deleted ${s.title}`);
-  delete LV.vals[name]; delete LV.schema[name]; delete LV.err[name];
+  delete LV.vals[name]; delete LV.saves[name]; delete LV.hist[name]; delete LV.schema[name]; delete LV.err[name];
   liveForgetFrames();
   await liveLoadScenes(); liveRefresh();
   liveRefreshLib();
@@ -451,38 +709,10 @@ async function liveChanged() {
   liveRefreshLib();
 }
 
-$("#liveSave").addEventListener("click", () => { liveForgetFrames(); liveSet({ fps: +$("#liveFps").value, charMM: +$("#liveChar").value || 0 }, "Set").catch(fail); });
-
 // ---- the Live wallpapers folder in the Library ----------------------------------------
 
-// The Library's live pages (Live wallpapers, Live favourites) redraw, with their tab counts.
 function liveRefreshLib() {
-  if ((S.libTab === "live" || S.libTab === "livefav") && $("#tab-library").classList.contains("active")) renderLibrary();
-  else if ($("#tab-library").classList.contains("active")) renderLibTabs();
-}
-
-// All scenes, or only the starred ones (Live favourites).
-function liveRenderCards(favOnly) {
-  const scenes = favOnly ? LV.scenes.filter((s) => s.rating === "fav") : LV.scenes;
-  const st = LV.st || {};
-  const cards = scenes.map((s) => {
-    const cur = st.enabled && s.name === st.scene;
-    const img = s.thumb ? `<img src="/api/live/thumb?name=${encodeURIComponent(s.name)}&v=${encodeURIComponent(s.version)}" data-lact="view" data-n="${esc(s.name)}" title="Open in the Live view">`
-      : `<div class="pending">making a snapshot…</div>`;
-    return `<div class="card live ${cur ? "current" : ""} ${s.rating === "ban" ? "banned" : ""}" style="--ar:1.714">${img}
-      <div class="meta"><b title="${esc(s.description || "")}">${esc(s.title)}</b><span class="muted">${s.user ? (s.builtin ? "edited" : "yours") : "built in"}</span></div>
-      <div class="rate">
-        <button data-lrate="fav" data-n="${esc(s.name)}" class="${s.rating === "fav" ? "on" : ""}" title="Favourite: comes up more often in the slideshow">★</button>
-        <button data-lrate="ban" data-n="${esc(s.name)}" class="${s.rating === "ban" ? "on" : ""}" title="Never show in the slideshow">Ban</button>
-        <button data-lact="dup" data-n="${esc(s.name)}" title="Copy this scene under a new name to make it your own">Duplicate</button>
-        ${s.user ? `<button data-lact="del" data-n="${esc(s.name)}" class="danger" title="${s.builtin ? "Remove your edit and go back to the built-in scene" : "Delete this scene"}">${s.builtin ? "Revert" : "Delete"}</button>` : ""}
-      </div>
-      <div class="acts"><button data-lact="edit" data-n="${esc(s.name)}">Edit code</button><button data-lact="apply" data-n="${esc(s.name)}" class="primary">${cur ? "On screen" : "Apply"}</button></div>
-    </div>`;
-  }).join("");
-  const empty = favOnly ? "No live favourites yet: press ★ on a live wallpaper." : "No live wallpapers yet.";
-  $("#libGrid").innerHTML = cards ? cards + `<div class="fill"></div>` : `<p class="muted" style="padding:18px">${empty}</p>`;
-  for (const s of scenes) if (!s.thumb) liveSnap(s.name);
+  if ($("#tab-library").classList.contains("active")) { renderLibrary(); showSlideshow(); }
 }
 
 // Snapshots: a scene is drawn for a moment in a hidden frame, which saves a
@@ -517,26 +747,30 @@ async function liveSnapDone(name, ok) {
   liveSnapNext();
 }
 
-$("#libGrid").addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-lrate],[data-lact]");
-  if (!b) return;
-  const name = b.dataset.n, s = liveScene(name) || { title: name };
-  try {
-    if (b.dataset.lrate) await liveRate(name, b.dataset.lrate);
-    else if (b.dataset.lact === "apply") { LV.preview = null; await liveSet({ scene: name, enabled: true }, `Showing ${s.title}`); }
-    else if (b.dataset.lact === "dup") await liveDuplicate(name);
-    else if (b.dataset.lact === "del") await liveDelete(name);
-    else {
-      if (name !== (LV.st && LV.st.scene)) await api("/api/live", { scene: name });
-      await liveLoadScenes();
-      LV.preview = LV.st.enabled ? null : "live"; // an image is on the desktop: preview the scene
-      switchTab("layout");
-      await liveSyncMode();
-      liveRefresh();
-      if (b.dataset.lact === "edit") await liveOpenCode(name);
-    }
-  } catch (err) { fail(err); }
-});
+// What a live wallpaper's card and its menu do in the Library.
+async function liveCardAct(name, act) {
+  const s = liveScene(name) || { title: name };
+  if (act === "fav" || act === "ban") await liveRate(name, act);
+  else if (act === "apply") {
+    const was = LV.st && LV.st.enabled ? LV.st.scene : "";
+    LV.preview = null;
+    await liveSet({ scene: name, enabled: true });
+    toast(`${s.title} is on your desktop`, false, was && was !== name ? { label: "Undo", run: () => liveSet({ scene: was }, "The one from before is back").catch(fail) } : null);
+  } else if (act === "dup") await liveDuplicate(name);
+  else if (act === "del") await liveDelete(name);
+  else { // open or edit
+    if (isDirty() && !confirm("Discard unsaved changes in the Layout tab?")) return;
+    if (isDirty()) revertEdits();
+    setEdit(null);
+    if (name !== (LV.st && LV.st.scene)) { liveForgetFrames(); await api("/api/live", { scene: name }); }
+    await liveLoadScenes();
+    LV.preview = LV.st.enabled ? null : "live"; // an image is on the desktop: preview the scene
+    switchTab("layout");
+    await liveSyncMode();
+    liveRefresh();
+    if (act === "edit") await liveOpenCode(name);
+  }
+}
 
 async function liveMake() {
   const path = (prompt("Path to a GIF, video or picture (videos need ffmpeg)") || "").trim().replace(/^"|"$/g, "");

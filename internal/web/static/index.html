@@ -23,34 +23,45 @@
 <main>
   <!-- LAYOUT ------------------------------------------------------------- -->
   <section id="tab-layout" class="tab active">
-    <div class="toolbar">
-      <label class="field keep-live">Layout
-        <select id="layoutSelect"></select>
-      </label>
-      <span class="sep keep-live"></span>
-      <span id="liveTools" class="live-tools">
-        <label class="field">Frame rate <select id="liveFps">
-          <option value="0">scene's own</option><option value="10">10 fps</option><option value="15">15 fps</option>
-          <option value="20">20 fps</option><option value="24">24 fps</option><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
-        <label class="field">Character height <input id="liveChar" type="number" min="0" max="40" step="0.2" style="width:76px"> mm</label>
-        <button id="liveSave" title="Use this frame rate and character height">Set</button>
+    <!-- Looking: nothing on the canvas moves until one of the Edit buttons is pressed. -->
+    <div class="toolbar bar-view">
+      <button id="btnEditImg" class="primary" title="Move, resize, turn or mirror what your monitors show">✎ Edit position</button>
+      <button id="btnEditMon" title="Drag the monitors to where they really are on your desk">▦ Move monitors</button>
+      <span class="sep"></span>
+      <button id="btnPhoto" class="toggle" title="Line up your screens, with a photo or by eye">◎ Calibrate</button>
+      <button id="btnIdentify" class="toggle" title="A numbered card on each monitor; click again to hide">Show numbers</button>
+      <span class="grow"></span>
+      <button id="btnStopPreview" class="hidden" title="Back to what is on your desktop">Stop preview</button>
+      <button id="btnUse" class="primary hidden" title="Put what you see here on your desktop">Apply to desktop</button>
+      <label class="field">Layout <select id="layoutSelect" title="Where your monitors are. Make, rename and delete layouts in Settings."></select></label>
+      <span class="morewrap"><button id="btnView" data-pop="viewMenu" aria-expanded="false">View ▾</button>
+        <div id="viewMenu" class="popmenu hidden">
+          <label class="opt" title="On: monitors are drawn angled and sized as the photo calibration saw them from your seat. Off: plain upright rectangles. Only changes this drawing, not the wallpaper."><span>As seen from my seat</span><input type="checkbox" role="switch" id="chkPersp" checked></label>
+          <label class="opt not-live"><span>Show the wallpaper</span><input type="checkbox" role="switch" id="chkWallpaper" checked></label>
+          <button id="btnReapply" class="not-live">Apply the wallpaper again</button>
+        </div></span>
+    </div>
+    <!-- Editing: only the tools for what is being edited, and one way out. -->
+    <div class="toolbar bar-edit">
+      <b id="editWhat" class="editwhat"></b>
+      <span class="for-image tools">
+        <span class="stepper" title="Size. Scroll over the picture or drag a corner to change it"><button id="btnZoomOut" aria-label="Smaller">−</button><input id="inpZoom" type="text" inputmode="decimal" aria-label="Size in percent"><button id="btnZoomIn" aria-label="Bigger">+</button></span>
+        <span class="stepper" title="Turn. Drag a curved arrow beside the picture, or press [ and ]"><button id="btnRotL" aria-label="Turn 90° anticlockwise">⟲</button><input id="inpRot" type="text" inputmode="decimal" aria-label="Turned by, in degrees"><button id="btnRotR" aria-label="Turn 90° clockwise">⟳</button></span>
+        <button id="btnFlipX" class="toggle" title="Mirror left to right (H)">⇋ Mirror</button>
+        <button id="btnFlipY" class="toggle" title="Turn upside down (V)">⇅ Flip</button>
+        <button id="btnAutoImg" class="not-live" title="Let smart framing place this image again (forgets your own position for it)">Auto</button>
+        <button id="btnResetImg" title="Original size, centred, not turned or mirrored">Original</button>
       </span>
-      <button id="btnIdentify" class="toggle" title="Numbered card on each monitor; click again to hide">Identify</button>
-      <button id="btnCalibrate" class="toggle" title="Show a test pattern on the real screens that follows your edits live">Live calibration</button>
-      <button id="btnPhoto" title="Work out the layout from a phone photo">Photo calibration</button>
-      <label class="check"><input type="checkbox" id="chkSnap" checked> Snap</label>
-      <label class="check"><input type="checkbox" id="chkWallpaper" checked> Show wallpaper</label>
-      <label class="check" title="On: monitors are drawn angled and sized as the photo calibration saw them from your seat. Off: plain upright rectangles. Only changes the editor's drawing, not the wallpaper."><input type="checkbox" id="chkPersp" checked> As seen from my seat</label>
-      <button id="btnMoveImg" class="toggle keep-live" title="Drag to move the wallpaper behind the monitors; drag a corner or scroll to resize">Move image</button>
-      <span class="rotgroup keep-live"><button id="btnRotL" title="Rotate 90° anticlockwise">⟲</button><button id="btnRotR" title="Rotate 90° clockwise">⟳</button></span>
-      <label class="field keep-live" title="Rotation in degrees, clockwise. Drag a curved arrow beside the image, or use [ and ] (Shift: 15°, Alt: 0.1°). H and V mirror the image."><input id="inpRot" type="number" step="1" style="width:66px">°</label>
-      <button id="btnAutoImg" title="Let smart framing place this image again (forgets your own framing of it)">Auto frame</button>
-      <button id="btnResetImg" class="keep-live" title="Plain fill, unflipped, no smart framing for this image">Reset image</button>
-      <span class="grow keep-live"></span>
-      <span id="dirty" class="dirty hidden keep-live">unsaved changes</span>
-      <button id="btnRevert" class="keep-live" disabled>Revert</button>
-      <button id="btnSave" class="keep-live" disabled>Save</button>
-      <button id="btnApply" class="primary keep-live" title="Save and re-apply the wallpaper">Save &amp; apply</button>
+      <span class="for-monitors tools">
+        <label class="check"><input type="checkbox" role="switch" id="chkSnap" checked> Snap to edges</label>
+        <button id="btnCalibrate" class="toggle on hidden" title="Take the test pattern off your screens">Take the lines down</button>
+      </span>
+      <button id="btnEditUndo" title="Undo (Ctrl+Z)">↶ Undo</button>
+      <span class="grow"></span>
+      <span id="dirty" class="dirty hidden">Not saved yet</span>
+      <button id="btnRevert" title="Put everything back as it was and stop editing">Cancel</button>
+      <button id="btnSave" title="Keep this for the next time it is applied">Save only</button>
+      <button id="btnApply" class="primary">Save &amp; apply</button>
     </div>
     <div class="editor">
       <div id="canvasWrap" class="canvas-wrap">
@@ -61,31 +72,22 @@
           <ol>
             <li><b>Wallpaper folder:</b> <span id="wDir" class="muted"></span> <a href="#" data-goto="settings">change</a></li>
             <li><b>Find your monitors:</b> <button id="wIdentify">Identify</button> shows a number on each screen.</li>
-            <li><b>Place them:</b> <button id="wPhoto" class="primary">Photo calibration</button> (one phone photo, most accurate),
-              or <button id="wWindows">start from Windows' arrangement</button> and drag them where they really are. Turn on Live calibration to check across the bezels.</li>
+            <li><b>Place them:</b> <button id="wPhoto" class="primary">Calibrate</button> (one phone photo is the most accurate),
+              or <button id="wWindows">start from Windows' arrangement</button> and drag them where they really are.</li>
             <li><b>Pick a wallpaper:</b> <a href="#" data-goto="library">Library</a> or <a href="#" data-goto="wallhaven">Wallhaven</a>, then Apply.</li>
             <li><b>Use it from Claude</b> (optional): <span id="wExt" class="muted"></span></li>
           </ol>
           <div class="row"><button id="btnWelcomeDone">Got it</button></div>
         </div>
-        <div id="photoPanel" class="photo hidden">
-          <div class="photo-head"><b>Photo calibration</b><button id="btnPhotoClose" class="x" title="Close">×</button></div>
-          <ol>
-            <li><b>For a full calibration</b>, show the dot pattern: <button id="btnDots" class="toggle">Show dot pattern</button><br>
-              <span class="muted">To fix a real wallpaper that's a bit off, skip this step (it needs one pattern calibration first).</span></li>
-            <li>From where you normally sit, take one photo with every screen fully in frame (1x lens if it fits). Minimize windows (Win+D) for a wallpaper photo.</li>
-            <li>Drop the photo here, or send it to Claude in chat.
-              <label id="drop" class="drop"><input id="photoFile" type="file" accept="image/jpeg,image/png" hidden>
-                <span>Drop photo or click to choose</span></label>
-              <label class="field">Mode <select id="photoMode"><option value="auto">Auto</option><option value="pattern">Dot pattern</option><option value="wallpaper">Real wallpaper</option></select></label>
-            </li>
-          </ol>
-          <div id="photoResult"></div>
+        <div id="photoPanel" class="photo hidden" role="dialog" aria-label="Calibration">
+          <div class="photo-head"><b>Calibration</b><button id="btnPhotoClose" class="x" title="Close">×</button></div>
+          <div id="photoBody"></div>
         </div>
-        <div class="hint">Drag monitors to match your desk. Arrows nudge 1 mm, Shift+arrows 10 mm, Alt+arrows 0.2 mm. Alt while dragging turns snapping off.</div>
+        <div id="hint" class="hint"></div>
       </div>
+      <div id="sideGrip" class="sidegrip" role="separator" aria-orientation="vertical" aria-label="Panel width" tabindex="0" title="Drag to make the panel wider or narrower. Double-click for the normal width."></div>
       <aside id="side" class="side">
-        <div class="empty">Select a monitor to edit its position.</div>
+        <div class="empty">Loading…</div>
       </aside>
     </div>
     <div id="liveCode" class="live-code hidden">
@@ -98,38 +100,50 @@
 
   <!-- LIBRARY ------------------------------------------------------------ -->
   <section id="tab-library" class="tab">
-    <div class="toolbar">
-      <span id="libDir" class="muted"></span>
-      <span class="grow"></span>
-      <label class="field">Apply as <select id="libMode" title="Span: one image across all monitors. Span groups: one image per group (Settings). Per monitor: one image each.">
-        <option value="span">Span</option><option value="groups">Span groups</option><option value="per-display">Per monitor</option></select></label>
-      <button id="btnLibPull" title="Download anything new from your Wallhaven collection and the sources turned on in Settings">Pull new wallpapers</button>
-      <button id="btnLibRefresh">Refresh</button>
+    <div class="lib">
+      <div id="libTabs" class="libtabs" role="navigation" aria-label="Collections"></div>
+      <div class="libmain">
+        <div class="player">
+          <span class="sgroup">
+            <button id="btnSlidePrev" class="ico" title="Previous wallpaper (Ctrl+Alt+PgUp)" aria-label="Previous wallpaper">⏮</button>
+            <button id="btnSlideToggle" class="play" title="Start or pause the slideshow (Ctrl+Alt+End)">▶ Start slideshow</button>
+            <button id="btnSlideNext" class="ico" title="Next wallpaper (Ctrl+Alt+PgDn)" aria-label="Next wallpaper">⏭</button>
+          </span>
+          <div class="nowline"><b id="slideInfo"></b><span id="slideHow"></span></div>
+          <span class="morewrap"><button id="btnSlideMore" data-pop="slideMenu" aria-expanded="false">Slideshow options ▾</button>
+            <div id="slideMenu" class="popmenu wide-pop hidden">
+              <label class="field">Play <select id="slideSource" title="Which album the slideshow plays"></select></label>
+              <label class="field">Change every <select id="slideEvery" title="How often the wallpaper changes"></select>
+                <span id="everyCustom" class="everycustom hidden"><input id="everyNum" type="number" min="1" step="1" value="45" aria-label="How many"><select id="everyUnit" aria-label="Unit"><option value="1">min</option><option value="60">hours</option><option value="1440">days</option></select><button id="everySet" class="primary">Set</button><button id="everyCancel" title="Cancel">✕</button></span></label>
+              <label class="opt"><span>Shuffle<small>Off plays by file name</small></span><input type="checkbox" role="switch" id="chkShuffle"></label>
+              <label class="opt"><span>Day and night<small id="dayNightInfo">Day folder by day, Night folder at night</small></span><input type="checkbox" role="switch" id="chkDayNight"></label>
+              <div class="ph">Each change shows</div>
+              <label><input type="radio" name="smode" value="span"> One image across all monitors</label>
+              <label><input type="radio" name="smode" value="groups"> One image per span group</label>
+              <label><input type="radio" name="smode" value="per-display"> One image per monitor</label>
+            </div></span>
+        </div>
+        <div class="libhead">
+          <h2 id="libTitle"></h2><span id="libCount" class="muted"></span>
+          <span id="libFolderTools"></span>
+          <span class="grow"></span>
+          <input id="libFind" type="search" placeholder="Search" aria-label="Search this collection" spellcheck="false">
+          <button id="btnLiveMake" class="hidden" title="Turn a GIF, video or picture into ASCII art">+ From a GIF, video or picture</button>
+          <button id="btnLibPull" title="Download anything new from your Wallhaven collection and the sources turned on in Settings">Get new wallpapers</button>
+          <span class="morewrap"><button id="btnLibMore" class="ico" data-pop="libMenu" aria-expanded="false" title="More" aria-label="More">⋯</button>
+            <div id="libMenu" class="popmenu hidden">
+              <div class="ph">Apply puts</div>
+              <label><input type="radio" name="libmode" value="span" checked> One image across all monitors</label>
+              <label><input type="radio" name="libmode" value="groups"> The image on each span group</label>
+              <label><input type="radio" name="libmode" value="per-display"> The image on each monitor</label>
+              <button id="btnLibRefresh">Look for new files again</button>
+              <div class="ph">Folder on this PC</div><div id="libDir" class="pathline"></div>
+            </div></span>
+        </div>
+        <div id="libGrid" class="grid"></div>
+      </div>
     </div>
-    <div class="toolbar slide">
-      <span class="sgroup">
-        <button id="btnSlidePrev" class="ico" title="Previous wallpaper (Ctrl+Alt+PgUp)">⏮</button>
-        <button id="btnSlideToggle" class="play" title="Start or pause the slideshow (Ctrl+Alt+End)">▶ Play</button>
-        <button id="btnSlideNext" class="ico" title="Next wallpaper (Ctrl+Alt+PgDn)">⏭</button>
-      </span>
-      <label class="field">Album <select id="slideSource" title="Which album the slideshow plays"></select></label>
-      <label class="field">Every <select id="slideEvery" title="How often the wallpaper changes"></select></label>
-      <span id="everyCustom" class="everycustom hidden"><input id="everyNum" type="number" min="1" step="1" value="45"><select id="everyUnit"><option value="1">min</option><option value="60">hours</option><option value="1440">days</option></select><button id="everySet" class="primary">Set</button><button id="everyCancel" title="Cancel">✕</button></span>
-      <button id="btnSlideOrder" class="toggle" title="On: random order. Off: by file name.">⤮ Shuffle</button>
-      <button id="btnDayNight" class="toggle" title="Day folder by day, Night folder at night">☀ Day/night</button>
-      <span class="grow"></span>
-      <span id="slideInfo" class="muted slideinfo"></span>
-      <span class="morewrap"><button id="btnSlideMore" class="ico" title="More slideshow settings">⋯</button>
-        <div id="slideMenu" class="popmenu hidden">
-          <div class="ph">Each change shows</div>
-          <label><input type="radio" name="smode" value="span"> One image across all monitors</label>
-          <label><input type="radio" name="smode" value="groups"> One image per span group</label>
-          <label><input type="radio" name="smode" value="per-display"> One image per monitor</label>
-        </div></span>
-    </div>
-    <div id="libTabs" class="libtabs"></div>
-    <div id="libGrid" class="grid"></div>
-    <div id="folderMenu" class="foldermenu hidden"></div>
+    <div id="cardMenu" class="popmenu cardmenu hidden" role="dialog" aria-label="Wallpaper options"></div>
   </section>
 
   <!-- WALLHAVEN ---------------------------------------------------------- -->
@@ -167,68 +181,82 @@
 
   <!-- SETTINGS ----------------------------------------------------------- -->
   <section id="tab-settings" class="tab">
-    <div class="panel">
-      <h2>Wallpaper folder</h2>
-      <div class="row"><input id="inpDir" class="wide" spellcheck="false"><button id="btnDirSave">Save</button></div>
-      <h2>Layouts</h2>
-      <p class="muted">Each layout remembers which monitors it has. With auto switch on, plugging monitors in or out activates the saved layout made for exactly those monitors and re-applies the wallpaper.</p>
-      <label class="check"><input type="checkbox" id="chkAuto"> Auto switch layouts when monitors change</label>
-      <div class="row">
-        <input id="inpLayoutName" placeholder="new layout name">
-        <button id="btnLayoutCopy" title="Copy the layout shown in the editor">Copy current to</button>
-        <button id="btnLayoutRename">Rename current to</button>
-        <button id="btnLayoutDelete" class="danger">Delete current</button>
+    <div class="setwrap">
+      <div class="setnav" id="setNav" role="navigation" aria-label="Settings sections"></div>
+      <div class="setlist" id="setList">
+        <p class="setnote">Switches save as soon as you flip them. Text fields save when you press Save or Enter.</p>
+
+        <section class="setcard" id="set-wallpapers" data-title="Wallpapers"><h2>Wallpapers</h2>
+          <div class="fields" data-group="dir"><label for="inpDir">Wallpaper folder</label><input id="inpDir" class="wide" spellcheck="false"></div>
+          <div class="opt"><label for="chkSmart">Smart framing<small>Places each wallpaper so its subject lands on a screen, not on a bezel or gap. Images you have positioned yourself stay as you left them.</small></label><input type="checkbox" role="switch" id="chkSmart"></div></section>
+
+        <section class="setcard" id="set-daynight" data-title="Day and night"><h2>Day and night</h2>
+          <div class="opt"><label for="chkSched">Different wallpapers by day and by night<small>Shows the Day folder by day and the Night folder at night. Add wallpapers to them in the Library.</small></label><input type="checkbox" role="switch" id="chkSched"></div>
+          <div class="fields" data-group="sched"><label for="schedMode">Night starts</label><select id="schedMode"><option value="sun">at sunset, until sunrise</option><option value="theme">when Windows switches to dark mode</option></select>
+            <span id="sunPick" class="row"><input id="inpLat" class="short" placeholder="latitude" aria-label="Latitude" inputmode="decimal"><input id="inpLon" class="short" placeholder="longitude" aria-label="Longitude" inputmode="decimal"><button id="btnGeo" title="Ask this browser for your location">Use my location</button></span></div>
+          <p id="schedInfo" class="muted"></p></section>
+
+        <section class="setcard" id="set-sources" data-title="Online sources"><h2>Online sources</h2>
+          <p class="muted">New images are downloaded into the wallpaper folder every 6 hours. Nothing is ever deleted, and only landscape images are kept.</p>
+          <div class="opt"><label for="srcBing">Bing image of the day<small>4K</small></label><input type="checkbox" role="switch" id="srcBing" data-src="bing"></div>
+          <div class="opt"><label for="srcWiki">Wikimedia Commons picture of the day</label><input type="checkbox" role="switch" id="srcWiki" data-src="wikimedia"></div>
+          <div class="opt"><label for="srcApod">NASA Astronomy Picture of the Day</label><input type="checkbox" role="switch" id="srcApod" data-src="apod"></div>
+          <div class="opt"><label for="srcReddit">Reddit, top of the week</label><input type="checkbox" role="switch" id="srcReddit" data-src="reddit"></div>
+          <div class="opt"><label for="srcUnsplash">Unsplash<small>Needs a free access key from unsplash.com/developers</small></label><input type="checkbox" role="switch" id="srcUnsplash" data-src="unsplash"></div>
+          <div class="fields" data-group="sources">
+            <label for="inpMinW">Smallest width to keep, px</label><input id="inpMinW" class="short" inputmode="numeric">
+            <label for="inpSubs">Subreddits</label><input id="inpSubs" spellcheck="false">
+            <label for="inpQuery">Unsplash photos of</label><input id="inpQuery" spellcheck="false">
+            <label for="inpUnsplashKey">Unsplash access key</label><input id="inpUnsplashKey" type="password" autocomplete="off">
+            <label for="inpNasaKey">NASA API key</label><input id="inpNasaKey" type="password" autocomplete="off"></div>
+          <div class="row"><button id="btnSrcNow">Check now</button><span id="srcInfo" class="muted"></span></div></section>
+
+        <section class="setcard" id="set-wallhaven" data-title="Wallhaven"><h2>Wallhaven account</h2>
+          <p class="muted">For your collections in the Wallhaven tab. The key also shows private ones. It is saved only on this PC and never shown again.</p>
+          <div class="fields" data-group="wh"><label for="inpWhUser">Username</label><input id="inpWhUser" spellcheck="false" autocomplete="off">
+            <label for="inpWhKey">API key</label><span class="row"><input id="inpWhKey" type="password" autocomplete="off"><button id="btnWhKeyRemove" class="danger">Remove key</button></span></div>
+          <div class="opt"><label for="chkWhSync">Download new wallpapers from my collection<small>Checks every 15 minutes and never deletes</small></label><input type="checkbox" role="switch" id="chkWhSync"></div>
+          <div class="fields" data-group="whsync"><label for="inpWhSync">Collection</label><input id="inpWhSync" spellcheck="false"></div>
+          <div class="row"><button id="btnWhSyncNow">Sync now</button><span id="whSyncInfo" class="muted"></span></div></section>
+
+        <section class="setcard" id="set-monitors" data-title="Monitors and layouts"><h2>Monitors and layouts</h2>
+          <div class="opt"><label for="chkAuto">Switch layouts by itself<small>Plugging monitors in or out brings up the layout made for exactly those monitors and applies the wallpaper again.</small></label><input type="checkbox" role="switch" id="chkAuto"></div>
+          <h3>Layouts</h3>
+          <p class="muted">The one in the editor is <b id="layoutNow"></b>.</p>
+          <div class="row"><input id="inpLayoutName" placeholder="new name" aria-label="New layout name" spellcheck="false">
+            <button id="btnLayoutCopy" title="A copy of the layout in the editor, under the new name">Copy it</button><button id="btnLayoutRename">Rename it</button><button id="btnLayoutDelete" class="danger">Delete it</button></div>
+          <div class="row"><button id="btnImportSP">Import Superpaper's arrangement into it</button></div>
+          <h3>Monitor setups</h3>
+          <p class="muted">Each set of monitors you use, like docked or laptop only, comes back with its own layout and wallpaper.</p>
+          <div id="profileList"></div></section>
+
+        <section class="setcard" id="set-groups" data-title="Span groups"><h2>Span groups</h2>
+          <p class="muted">Monitors in the same group share one image. "Own image" gets a separate one. The Library and the slideshow use this when set to one image per span group.</p>
+          <div class="fields" data-group="groups" id="groupList"></div>
+          <div class="row"><button id="btnGroupsClear">Span everything again</button></div></section>
+
+        <section class="setcard" id="set-look" data-title="Windows look"><h2>Windows look</h2>
+          <div class="opt"><label for="chkAccent">Match the Windows accent colour<small>Taken from each new wallpaper</small></label><input type="checkbox" role="switch" id="chkAccent"></div>
+          <div class="opt"><label for="chkLock">Use the wallpaper on the lock screen<small>The main monitor's part of each new wallpaper</small></label><input type="checkbox" role="switch" id="chkLock"></div>
+          <p id="lookInfo" class="muted"></p></section>
+
+        <section class="setcard" id="set-startup" data-title="Startup and hotkeys"><h2>Startup and hotkeys</h2>
+          <div class="opt"><label for="chkAutostart">Start Spanwall when I sign in</label><input type="checkbox" role="switch" id="chkAutostart"></div>
+          <div class="opt"><label for="chkTray">Show the tray icon<small>Left click opens this page, right click has next, previous, slideshow and more</small></label><input type="checkbox" role="switch" id="chkTray"></div>
+          <h3>Hotkeys</h3>
+          <p class="muted">Click a field and press the keys you want. Backspace turns one off.</p>
+          <div class="fields" data-group="hotkeys" id="hotkeyList"></div>
+          <div class="row"><button id="btnHotkeysReset">Usual hotkeys</button></div></section>
+
+        <section class="setcard" id="set-about" data-title="About"><h2>About</h2><p id="about" class="muted"></p></section>
       </div>
-      <div class="row"><button id="btnImportSP">Import Superpaper's arrangement into the current layout</button></div>
-      <h2>Monitor setups</h2>
-      <p class="muted">Each set of monitors you use (docked, laptop only, …) remembers its layout and wallpaper. When you dock or undock, that setup comes back as you left it. A setup is saved whenever you apply a wallpaper with it.</p>
-      <div id="profileList"></div>
-      <h2>Smart framing</h2>
-      <label class="check"><input type="checkbox" id="chkSmart"> Frame wallpapers automatically so their subject lands on screens, not bezels or gaps</label>
-      <p class="muted">Applies to images you haven't framed yourself with Move image. Auto frame in the editor goes back to it after you have.</p>
-      <h2>Windows look</h2>
-      <label class="check"><input type="checkbox" id="chkAccent"> Set the Windows accent colour from each new wallpaper</label>
-      <label class="check"><input type="checkbox" id="chkLock"> Put the main monitor's part of each new wallpaper on the lock screen</label>
-      <p id="lookInfo" class="muted"></p>
-      <h2>Day and night</h2>
-      <p class="muted">Rotate through the Day folder by day and the Night folder at night (add wallpapers to them in the Library). The wallpaper changes when day turns to night and back; with the slideshow on, it rotates within the current folder. The Day/night button in the Library turns this on and off.</p>
-      <label class="check"><input type="checkbox" id="chkSched"> Day and night on</label>
-      <div class="row"><label class="field">Night starts <select id="schedMode"><option value="sun">at sunset (sunrise ends it)</option><option value="theme">when Windows switches to dark mode</option></select></label>
-        <span id="sunPick" class="row"><input id="inpLat" style="width:110px" placeholder="latitude"><input id="inpLon" style="width:110px" placeholder="longitude"><button id="btnGeo" title="Ask this browser for your location">Use my location</button></span>
-        <button id="btnSchedSave">Save</button></div>
-      <p id="schedInfo" class="muted"></p>
-      <h2>Other wallpaper sources</h2>
-      <p class="muted">Download new images into the wallpaper folder (checked every 6 hours, never deletes). Only landscape images at least the minimum width are kept.</p>
-      <label class="check"><input type="checkbox" data-src="bing"> Bing image of the day (4K)</label>
-      <label class="check"><input type="checkbox" data-src="wikimedia"> Wikimedia Commons picture of the day</label>
-      <label class="check"><input type="checkbox" data-src="apod"> NASA Astronomy Picture of the Day <input id="inpNasaKey" type="password" style="width:200px" placeholder="NASA API key (optional)" autocomplete="off"></label>
-      <label class="check"><input type="checkbox" data-src="reddit"> Reddit, top of the week from <input id="inpSubs" style="width:260px" spellcheck="false"></label>
-      <label class="check"><input type="checkbox" data-src="unsplash"> Unsplash photos of <input id="inpQuery" style="width:140px" spellcheck="false"> <input id="inpUnsplashKey" type="password" style="width:200px" placeholder="Unsplash access key" autocomplete="off"></label>
-      <div class="row"><label class="field">Minimum width <input id="inpMinW" type="number" min="640" max="20000" step="10" style="width:90px"> px</label>
-        <button id="btnSrcSave">Save</button><button id="btnSrcNow">Check now</button><span id="srcInfo" class="muted"></span></div>
-      <h2>Span groups</h2>
-      <p class="muted">Span some monitors together and give the rest their own image. Monitors in the same group share one image; "Own image" gets a separate one. Used when applying "as span groups" and by the slideshow.</p>
-      <div id="groupList"></div>
-      <div class="row"><button id="btnGroupsSave">Save groups</button><button id="btnGroupsClear">Clear (span everything)</button></div>
-      <h2>Startup, tray and hotkeys</h2>
-      <label class="check"><input type="checkbox" id="chkAutostart"> Start Spanwall when I sign in</label>
-      <label class="check"><input type="checkbox" id="chkTray"> Show the tray icon (left click opens this page, right click for next, previous, slideshow and more)</label>
-      <div id="hotkeyList" class="hotkeys"></div>
-      <div class="row"><button id="btnHotkeysSave">Save hotkeys</button><span class="muted">Like ctrl+alt+pgdn. Needs ctrl, alt or win. Leave empty to turn one off.</span></div>
-      <h2>Wallhaven account</h2>
-      <p class="muted">For your collections (favorites) in the Wallhaven tab. The username shows public collections; the API key (from your Wallhaven account settings) also shows private ones. The key is saved only on this PC, sent as a header, and never shown again.</p>
-      <div class="row"><input id="inpWhUser" placeholder="username" spellcheck="false" autocomplete="off">
-        <input id="inpWhKey" type="password" placeholder="API key" autocomplete="off">
-        <button id="btnWhSave">Save</button><button id="btnWhKeyRemove">Remove key</button></div>
-      <label class="check"><input type="checkbox" id="chkWhSync"> Auto-download new wallpapers from my collection
-        <input id="inpWhSync" style="width:140px" spellcheck="false"> into the wallpaper folder (checks every 15 min; never deletes)</label>
-      <div class="row"><button id="btnWhSyncNow">Sync now</button><span id="whSyncInfo" class="muted"></span></div>
-      <h2>About</h2>
-      <p id="about" class="muted"></p>
     </div>
   </section>
 </main>
-<div id="toast" class="toast hidden"></div>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+<script src="photo-ui.js"></script>
+<script src="library-ui.js"></script>
+<script src="settings-ui.js"></script>
 <script src="app.js"></script>
 <script src="live-ui.js"></script>
 </body>

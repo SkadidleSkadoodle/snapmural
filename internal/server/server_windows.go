@@ -49,6 +49,7 @@ type Server struct {
 
 	thumbs   *thumbCache
 	proposal *app.Proposal // last photo result, waiting to be applied
+	photo    photoState    // the photo calibration going on
 	tray     *tray.Tray
 	syncMu   sync.Mutex // one Wallhaven sync at a time
 	sourceMu sync.Mutex // one sources run at a time
@@ -211,6 +212,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/align", s.align)
 	mux.HandleFunc("GET /api/align", s.getProposal)
 	mux.HandleFunc("POST /api/align/apply", s.applyAlignment)
+	mux.HandleFunc("POST /api/align/check", s.checkAlignment)
+	mux.HandleFunc("POST /api/align/discard", s.discardAlignment)
+	mux.HandleFunc("POST /api/photo-phone", s.photoPhone)
+	mux.HandleFunc("GET /api/photo-phone/qr", s.photoPhoneQR)
 	mux.HandleFunc("GET /api/wallpapers", s.wallpapers)
 	mux.HandleFunc("GET /api/framing", s.getFraming)
 	mux.HandleFunc("POST /api/framing", s.setFraming)
@@ -300,6 +305,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			"overlay":         ov,
 			"proposal":        hasProposal,
 			"photoPrior":      sess.Cfg.Photo != nil,
+			"photo":           s.photoStatus(),
 			"slideshow":       slideshowInfo(sess),
 			"groups":          groupNames(sess),
 			"autostart":       autostartOn(),

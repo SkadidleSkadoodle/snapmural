@@ -33,6 +33,7 @@ func monitorSignature() string {
 // switching to the saved layout that fits them (when auto switch is on).
 func (s *Server) watchMonitors() {
 	last := monitorSignature()
+	s.checkShown()
 	for {
 		time.Sleep(2 * time.Second)
 		sig := monitorSignature()
@@ -55,6 +56,32 @@ func (s *Server) watchMonitors() {
 		v, err := s.session(func(sess *app.Session) (any, error) { return s.monitorsChanged(sess) })
 		s.log.Printf("monitors changed (%s): %v %v", sig, v, err)
 		s.liveSend("reload")
+		s.events.publish("monitors")
+	}
+}
+
+// checkShown repairs the wallpaper at startup if the monitors changed while
+// Spanwall wasn't running (see app.RepaintReason).
+func (s *Server) checkShown() {
+	if ok, seen, total := s.waitExplorer(); !ok {
+		s.log.Printf("startup check skipped: explorer sees %d of %d monitors", seen, total)
+		return
+	}
+	v, err := s.session(func(sess *app.Session) (any, error) {
+		why, err := sess.RepaintReason()
+		if err != nil || why == "" {
+			return "", err
+		}
+		if !sess.Cfg.AutoSwitchOn() {
+			return why + ": re-applied the last wallpaper", s.reapply(sess)
+		}
+		res, err := s.monitorsChanged(sess)
+		return why + ": " + res, err
+	})
+	if err != nil {
+		s.log.Printf("startup check: %v %v", v, err)
+	} else if v != "" {
+		s.log.Printf("startup check: %v", v)
 		s.events.publish("monitors")
 	}
 }

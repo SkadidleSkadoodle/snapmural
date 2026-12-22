@@ -124,7 +124,7 @@ func (s *Session) Apply(req ApplyRequest) (*ApplyResult, error) {
 		}
 	}
 	res.Applied = true
-	cleanOld(dir, stamp)
+	cleanOld(dir, stamp, s.inUse())
 	s.Cfg.LastApplied = &config.Applied{Mode: req.Mode, Images: req.Images, Layout: res.Layout}
 	s.rememberProfile(res.Layout, req.Mode, req.Images)
 	s.syncLook(slices, res.Slices)
@@ -413,15 +413,17 @@ func setJPEGQuality100() error {
 }
 
 // cleanOld removes slices from earlier applies and dry runs, keeping the
-// current apply.
-func cleanOld(dir, keepStamp string) {
+// current apply and the files in use (lower-case paths): a disconnected
+// monitor keeps its slice, or it would come back black.
+func cleanOld(dir, keepStamp string, inUse map[string]bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
 		n := e.Name()
-		if strings.HasSuffix(n, ".png") && n != "preview.png" && !strings.Contains(n, "-"+keepStamp+"-") {
+		if strings.HasSuffix(n, ".png") && n != "preview.png" && !strings.Contains(n, "-"+keepStamp+"-") &&
+			!inUse[strings.ToLower(filepath.Join(dir, n))] {
 			os.Remove(filepath.Join(dir, n))
 		}
 	}

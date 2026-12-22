@@ -115,6 +115,49 @@ func CarryQuad(old, next Placement) Placement {
 	return next
 }
 
+// AnchorFrame says where a photo result goes on the desk: result points
+// (measured with the anchor's own rectangle at 0,0 and true size) become
+// x + s*point. The anchor stays where it is. With a plain rectangle that is
+// its corner and scale. Once it has a measured shape, the placement is that
+// shape's bounding box, which is a little bigger than the screen; taking it
+// for the screen's size made the desk grow a few percent with every
+// calibration. So then the shape's centre stays and the size is the true one.
+func AnchorFrame(cur Placement, solved []float64) (x, y, s float64) {
+	if !cur.HasQuad() || len(solved) != 8 {
+		return cur.XMM, cur.YMM, cur.S()
+	}
+	ox, oy, ow, oh := QuadBox(cur.Quad)
+	nx, ny, nw, nh := QuadBox(solved)
+	return ox + ow/2 - nx - nw/2, oy + oh/2 - ny - nh/2, 1
+}
+
+// Centre is the middle of the monitor on the desk.
+func (p Placement) Centre(d Display) (x, y float64) {
+	if p.HasQuad() {
+		bx, by, bw, bh := QuadBox(p.Quad)
+		return bx + bw/2, by + bh/2
+	}
+	return p.XMM + d.WidthMM*p.S()/2, p.YMM + d.HeightMM*p.S()/2
+}
+
+// Rebase moves a placement with its desk: scaled by k about (ox, oy), which
+// lands on (nx, ny).
+func (p Placement) Rebase(k, ox, oy, nx, ny float64) Placement {
+	tr := func(v []float64) []float64 {
+		if v == nil {
+			return nil
+		}
+		q := make([]float64, len(v))
+		for i := 0; i+1 < len(v); i += 2 {
+			q[i], q[i+1] = nx+k*(v[i]-ox), ny+k*(v[i+1]-oy)
+		}
+		return q
+	}
+	p.XMM, p.YMM, p.Scale = nx+k*(p.XMM-ox), ny+k*(p.YMM-oy), k*p.S()
+	p.Quad, p.Mesh = tr(p.Quad), tr(p.Mesh)
+	return p
+}
+
 // S returns the effective scale (1 when unset).
 func (p Placement) S() float64 {
 	if p.Scale <= 0 {

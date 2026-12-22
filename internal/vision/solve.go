@@ -38,9 +38,10 @@ type Placement struct {
 // Mesh size used for curved screens.
 const MeshNX, MeshNY = 17, 9
 
-// SolveCurves is Solve with an optional curve per monitor (nil entries use
-// the homography only); monitors with a curve also get a Mesh.
-func SolveCurves(mons []Monitor, hs []*H, curves []*Curve, anchor int, anchorX, anchorY float64) ([]Placement, error) {
+// SolveCurves is Solve with an optional exact map per monitor (monitor
+// pixels to photo pixels; nil entries use the homography only); monitors
+// with one also get a Mesh.
+func SolveCurves(mons []Monitor, hs []*H, curves []func(Pt) Pt, anchor int, anchorX, anchorY float64) ([]Placement, error) {
 	out, err := Solve(mons, hs, anchor, anchorX, anchorY)
 	if err != nil {
 		return nil, err
@@ -57,7 +58,7 @@ func SolveCurves(mons []Monitor, hs []*H, curves []*Curve, anchor int, anchorX, 
 		for r := 0; r < MeshNY; r++ {
 			for k := 0; k < MeshNX; k++ {
 				q := Pt{float64(m.ResW) * float64(k) / (MeshNX - 1), float64(m.ResH) * float64(r) / (MeshNY - 1)}
-				p := g.Apply(c.Apply(q))
+				p := g.Apply(c(q))
 				mesh = append(mesh, anchorX+p.X*kax, anchorY+p.Y*kay)
 			}
 		}

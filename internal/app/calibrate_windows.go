@@ -66,12 +66,12 @@ func (s *Session) SaveLayout(layout string, ps map[string]geometry.Placement) (L
 	return s.Layout(layout), nil
 }
 
-// ShowCalibration puts the physical test pattern on every monitor, using
-// the given (possibly unsaved) positions.
-func (s *Session) ShowCalibration(layout string, override map[string]geometry.Placement) error {
+// CalibrationImages draws every monitor's piece of the physical test
+// pattern, using the given (possibly unsaved) positions.
+func (s *Session) CalibrationImages(layout string, override map[string]geometry.Placement) ([]*image.RGBA, error) {
 	ps, err := s.PlacementsFor(layout, override)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ds := geometry.Apparent(s.Geometry(), ps)
 	// Centre the pattern on the layout's bounding box.
@@ -81,27 +81,44 @@ func (s *Session) ShowCalibration(layout string, override map[string]geometry.Pl
 		maxX, maxY = math.Max(maxX, ps[i].XMM+d.WidthMM), math.Max(maxY, ps[i].YMM+d.HeightMM)
 	}
 	cx, cy := (minX+maxX)/2, (minY+maxY)/2
+	imgs := make([]*image.RGBA, len(ds))
+	var wg sync.WaitGroup
+	for i, d := range ds {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if toMM := shapeMap(d, ps[i]); toMM != nil {
+				imgs[i] = pattern.CalibrationMap(d.ResW, d.ResH, toMM, math.Max(d.WidthMM/float64(d.ResW), d.HeightMM/float64(d.ResH)), cx, cy)
+			} else {
+				imgs[i] = pattern.Calibration(d.ResW, d.ResH, ps[i].XMM, ps[i].YMM, d.WidthMM, d.HeightMM, cx, cy)
+			}
+		}()
+	}
+	wg.Wait()
+	return imgs, nil
+}
 
+// ShowCalibration puts the physical test pattern on every monitor as the
+// wallpaper, using the given (possibly unsaved) positions.
+func (s *Session) ShowCalibration(layout string, override map[string]geometry.Placement) error {
+	imgs, err := s.CalibrationImages(layout, override)
+	if err != nil {
+		return err
+	}
 	dir, err := paths.CacheDir("calibrate")
 	if err != nil {
 		return err
 	}
 	stamp := fmt.Sprintf("%d", time.Now().UnixNano())
-	files := make([]string, len(ds))
-	errs := make([]error, len(ds))
+	files := make([]string, len(imgs))
+	errs := make([]error, len(imgs))
 	var wg sync.WaitGroup
-	for i, d := range ds {
+	for i, img := range imgs {
 		// Uncompressed BMP: these files live for seconds, so speed beats size.
 		files[i] = filepath.Join(dir, fmt.Sprintf("cal-%s-%d.bmp", stamp, i+1))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var img image.Image
-			if toMM := shapeMap(d, ps[i]); toMM != nil {
-				img = pattern.CalibrationMap(d.ResW, d.ResH, toMM, math.Max(d.WidthMM/float64(d.ResW), d.HeightMM/float64(d.ResH)), cx, cy)
-			} else {
-				img = pattern.Calibration(d.ResW, d.ResH, ps[i].XMM, ps[i].YMM, d.WidthMM, d.HeightMM, cx, cy)
-			}
 			errs[i] = writeBMP(files[i], img)
 		}()
 	}

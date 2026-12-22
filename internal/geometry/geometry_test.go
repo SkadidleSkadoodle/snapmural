@@ -57,3 +57,42 @@ func TestDensestDisplayKeepsNativeSize(t *testing.T) {
 		t.Fatalf("physical scale not preserved: %v vs %v", gotRatio, wantRatio)
 	}
 }
+
+// Calibrating again and again from the same spot must leave the anchor where
+// it is and at its true size (it used to grow with every photo).
+func TestAnchorFrameDoesNotGrow(t *testing.T) {
+	solved := []float64{-4, -9, 803, -7, 801, 338, -3, 341} // the anchor's shape, around its 797 x 334 rectangle
+	cur := Placement{XMM: -22, YMM: -31, Scale: 1.19}
+	for n := 0; n < 6; n++ {
+		x, y, s := AnchorFrame(cur, solved)
+		q := make([]float64, 8)
+		for i := 0; i < 8; i += 2 {
+			q[i], q[i+1] = x+s*solved[i], y+s*solved[i+1]
+		}
+		bx, by, bw, bh := QuadBox(q)
+		next := Placement{XMM: bx, YMM: by, Scale: math.Max(bw/797, bh/334), Quad: q}
+		if n > 0 {
+			ox, oy, ow, oh := QuadBox(cur.Quad)
+			if math.Abs(ox+ow/2-bx-bw/2) > 1e-9 || math.Abs(oy+oh/2-by-bh/2) > 1e-9 {
+				t.Fatalf("round %d: the anchor moved", n)
+			}
+			if next.Scale > 1.06 {
+				t.Fatalf("round %d: the anchor is ×%.3f", n, next.Scale)
+			}
+		}
+		cur = next
+	}
+}
+
+// Rebase must move the rectangle, its shape and its centre together.
+func TestRebase(t *testing.T) {
+	d := Display{WidthMM: 100, HeightMM: 50}
+	p := Placement{XMM: 10, YMM: 20, Scale: 2, Quad: []float64{10, 20, 210, 20, 210, 120, 10, 120}}
+	q := p.Rebase(0.5, 0, 0, 5, 5)
+	if q.XMM != 10 || q.YMM != 15 || q.S() != 1 || q.Quad[2] != 110 || p.Quad[2] != 210 {
+		t.Fatalf("%+v (from %+v)", q, p)
+	}
+	if x, y := q.Centre(d); x != 60 || y != 40 {
+		t.Fatalf("centre %v, %v", x, y)
+	}
+}

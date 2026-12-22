@@ -30,11 +30,14 @@ try {
     try { Invoke-RestMethod http://127.0.0.1:47920/api/status -TimeoutSec 2 | Out-Null; $wasRunning = $true } catch {}
     if ($wasRunning) { & "$bin\spanwall.exe" stop }
 
-    try {
-        Copy-Item "$bin\spanwall.exe" "$bin\spanwall-mcp.exe" -Force
-    } catch {
-        Write-Warning "spanwall-mcp.exe is in use. Toggle the Spanwall extension off in Claude Desktop, then run this again."
-    }
+    # A running extension locks spanwall-mcp.exe, and a failed copy used to
+    # leave a stale MCP binary inside a fresh .mcpb. Windows still lets a
+    # running exe be renamed, so move it aside and copy the new one in.
+    $mcpExe = "$bin\spanwall-mcp.exe"
+    Get-ChildItem "$bin\spanwall-mcp.exe.old-*" -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $mcpExe) { Move-Item $mcpExe "$mcpExe.old-$(Get-Date -Format yyyyMMddHHmmss)" }
+    Copy-Item "$bin\spanwall.exe" $mcpExe -Force
 
     # Extension bundle (manifest + the MCP binary). The manifest points at
     # bin\spanwall-mcp.exe in this repo, so a rebuild only needs a toggle.

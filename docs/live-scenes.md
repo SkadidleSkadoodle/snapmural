@@ -7,9 +7,11 @@ bezels. It pauses itself when windows cover the monitors, when the PC is locked 
 displays are off.
 
 Apply a scene from **Library > Live wallpapers** and the Layout tab follows: the scene's canvas
-(1.5 times the size of your monitors) sits behind the monitors like a spanned image: drag it,
-zoom it, turn and mirror it, then Save & apply (turn off Move scene to move the monitors). The side panel shows a live preview, the scene's
-details, and snapshots of every scene to switch between. Every scene is also in **Library > Live wallpapers**, with a
+(1.5 times the size of your monitors) sits behind the monitors like a spanned image. Press **Edit position** to drag,
+zoom, turn or mirror it, then Save (**Move monitors** moves the monitors instead). The side panel
+holds the scene's settings: each change is saved and shown on the desktop at once, with undo and
+redo, a reset per setting, Reset all, and Versions to go back to earlier ones. Its Scenes tab
+switches between scenes. Drag the panel's edge to resize it. Every scene is also in **Library > Live wallpapers**, with a
 snapshot, favourites and bans; choose the **Live wallpapers** album to let the slideshow
 shuffle scenes (or **Live favourites** for the starred ones). Claude (`sw_live`) can switch
 scenes too. Choosing a still wallpaper turns the animation off; there is no separate switch.
@@ -49,7 +51,7 @@ export default {
 | `g.cols`, `g.rows`, `g.n` | grid size |
 | `g.cw`, `g.ch` | cell size in mm; `g.x0`, `g.y0`, `g.width`, `g.height` the scene's canvas in mm (1.5 times the monitors; its middle is what the monitors show by default) |
 | `g.chars`, `g.fg`, `g.bg` | `Uint32Array`s, index `r * cols + c`: code point, `0xRRGGBB`, background (`0` none, else `0xFF000000 \| colour`; set `g.bgUsed = true` if you write it directly) |
-| `g.mask` | `1` where the cell is on a monitor (skip the rest to save time) |
+| `g.mask` | `1` where any part of the cell can be seen on a monitor, plus a small margin (skip the rest to save time) |
 | `g.put(c, r, ch, fg, bg)`, `g.text(c, r, str, fg, bg)`, `g.clear(ch, fg, bg)` | drawing |
 | `g.ramp(v)` | brightness 0..1 to a character of `" .:-=+*#%@"` (or your own ramp) |
 | `g.rgb`, `g.hsl(h, s, l)` (h in turns), `g.mix`, `g.scale` | colours |

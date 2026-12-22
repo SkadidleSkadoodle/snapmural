@@ -17,15 +17,16 @@ and a Claude Desktop extension).
 
 - **Physical layout** in millimetres, with monitor sizes read from EDID.
   Drag monitors in the browser editor, nudge with arrow keys, snap to edges.
-- **Live calibration:** a test pattern in desk millimetres on the real
+- **Live calibration** (under Calibrate, By eye): a test pattern in desk millimetres on the real
   screens that updates as you drag, so you can line up lines across bezels.
-- **Photo calibration:** show a dot pattern, take one phone photo from your
-  seat, done. Spanwall finds every screen, measures position, apparent size
+- **Photo calibration** (under Calibrate): scan a code with your phone, take one photo from your
+  seat, done. It works over still and live wallpapers and open windows. Spanwall finds every screen, measures position, apparent size
   (a closer laptop looks bigger), tilt and perspective, and the bend of
   curved screens, and warps each slice to match. Later, a photo of a normal
   wallpaper is enough to re-align a monitor that moved.
 - **Move, zoom and rotate the image** behind the monitors to choose what
-  shows where (drag, corner handles, scroll, arrow keys; curved arrows,
+  shows where. The editor is locked until you press Edit position, so nothing
+  moves by accident; Undo and Cancel take changes back (drag, corner handles, scroll, arrow keys; curved arrows,
   90° buttons or [ and ] to rotate by any angle; H and V mirror it).
 - **Size check:** the editor shows the smallest wallpaper that covers every
   monitor without upscaling, and whether the current one does. A toggle
@@ -38,7 +39,7 @@ and a Claude Desktop extension).
   folders), shuffled without repeats or by name, every 1 minute to 30 days,
   with previous/next hotkeys and a tray icon. Favourite images come up more
   often; banned ones never do.
-- **Library folders:** tabs for all wallpapers, favourites and your own
+- **Library folders:** a list for all wallpapers, favourites and your own
   folders; a wallpaper can be in as many folders as you like.
 - **Day and night:** a toggle that rotates through the Day folder by day and
   the Night folder at night, switching at sunrise and sunset or with
@@ -85,12 +86,14 @@ To remove it: `spanwall uninstall` (add `--purge` to delete settings too).
 
 ## Quick start
 
-1. **Identify** shows a number on each screen.
-2. **Place the monitors.** Easiest: Layout tab, Photo calibration, Show dot
-   pattern, take one photo from your normal seat with every screen in frame
-   (phone near eye level), and drop it on the panel. Or start from Windows'
-   arrangement and drag each monitor to where it really is, using Live
-   calibration to check.
+1. **Show numbers** puts a number on each screen.
+2. **Place the monitors.** Easiest: Layout tab, Calibrate, Use my
+   phone: scan the code, take one photo from your normal seat with every
+   screen in frame (phone near eye level), then Save & apply. If the phone
+   can't reach the computer, choose Show the dots only and drop the photo on
+   the panel. Or start from Windows'
+   arrangement, press Move monitors and drag each one to where it really is,
+   using Live calibration (also under Calibrate) to check.
 3. **Pick a wallpaper** in the Library (your wallpaper folder) or the
    Wallhaven tab, and Apply.
 
@@ -139,7 +142,11 @@ rejects requests from other web pages. Settings live in
 there in its own file, sent only to wallhaven.cc as a header, and never shown
 again; NASA and Unsplash keys are kept the same way. The extra sources are
 only contacted when you turn them on. Photos you calibrate with are read locally and kept in
-`.spanwall\inbox` (delete them any time).
+`.spanwall\inbox` (delete them any time). "Use my phone" opens a temporary page on your
+network (port 47921) at a random address that only devices on your own network can reach. It can
+show the dots and receive the photo, nothing else, and closes when you finish or after 15 idle
+minutes. Windows may ask to allow it the first time. It is plain http, so skip it on networks you
+don't trust.
 
 ## Build from source
 
@@ -165,9 +172,11 @@ monitor through Windows' `IDesktopWallpaper` API, so Windows' own
 arrangement never matters.
 
 Photo calibration detects the coloured dots (by the colour of their glow,
-since phone cameras clip the centres to white), fits each screen's grid with
-a homography plus a smooth correction for curvature, and maps every screen
-into one monitor's plane as seen from the camera.
+since phone cameras clip the centres to white), then solves for the whole
+desk at once: one camera with its lens distortion, and every screen as a
+flat or curved panel of known size somewhere in front of it. The lens is then
+taken out, so every screen is mapped into one monitor's plane the way it
+looks from your seat, not the way the phone's lens drew it.
 
 ## Credits
 

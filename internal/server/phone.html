@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Spanwall photo</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; background: #0e1014; color: #e8eaf0; font: 17px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom)); gap: 16px; }
+  h1 { font-size: 22px; line-height: 1.25; margin: 8px 0 0; }
+  p { margin: 0; color: #a9b0bf; }
+  ul { margin: 0; padding-left: 20px; color: #a9b0bf; display: grid; gap: 6px; }
+  .grow { flex: 1; }
+  .btn { display: block; width: 100%; text-align: center; border: 1px solid #2a303b; border-radius: 14px; padding: 16px; font: inherit; font-weight: 600; color: #e8eaf0; background: #1d222b; }
+  .btn.primary { background: #4c9aff; border-color: #4c9aff; color: #07111f; }
+  .btn:active { opacity: .8; }
+  input { display: none; }
+  img { width: 100%; border-radius: 12px; display: block; }
+  .bad { color: #ffb020; }
+  .ok { color: #3ccf8e; }
+  .hidden { display: none !important; }
+  .spin { width: 28px; height: 28px; border: 3px solid #2a303b; border-top-color: #4c9aff; border-radius: 50%; animation: r 1s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 4s; } }
+</style>
+</head>
+<body>
+  <h1 id="title">Dots are on your screens</h1>
+  <p id="text">Take one photo from where you normally sit.</p>
+  <ul id="tips">
+    <li>Hold the phone where your eyes are.</li>
+    <li>Get every screen fully in the frame.</li>
+    <li>Nothing in front of the screens, no bright reflections.</li>
+  </ul>
+  <div id="busy" class="spin hidden" role="status" aria-label="Working"></div>
+  <img id="pic" class="hidden" alt="Your photo with the screens Spanwall found outlined">
+  <div class="grow"></div>
+  <label id="take" class="btn primary"><span id="takeText">Take the photo</span><input id="cam" type="file" accept="image/jpeg,image/png" capture="environment"></label>
+  <label id="pick" class="btn">Choose a photo<input id="lib" type="file" accept="image/jpeg,image/png"></label>
+<script>
+const $ = (id) => document.getElementById(id);
+const base = location.pathname.replace(/\/$/, "");
+const show = (id, on) => $(id).classList.toggle("hidden", !on);
+function say(title, text, cls = "") { $("title").textContent = title; $("text").textContent = text; $("text").className = cls; }
+async function post(what, body) {
+  let r;
+  try { r = await fetch(base + "/" + what, { method: "POST", body }); }
+  catch { throw new Error("Can't reach the computer. Start Photo calibration there again and scan the new code."); }
+  if (r.status === 404) throw new Error("This link has expired. Start Photo calibration on the computer again and scan the new code.");
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Something went wrong");
+  return j;
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".");
+function dots() { return post("dots").catch((e) => { say("Couldn't show the dots", cap(e.message), "bad"); show("tips", false); }); }
+async function send(file) {
+  if (!file) return;
+  say("Reading the photo", "This takes a couple of seconds.");
+  show("tips", false); show("pic", false); show("busy", true); show("take", false); show("pick", false);
+  try {
+    const j = await post("photo", file);
+    const miss = j.screens.filter((s) => !s.found).map((s) => s.name);
+    say(miss.length ? "Almost" : "Got it", miss.length ? miss.join(" and ") + " couldn't be read. Use this result on the computer, or take another photo with the whole screen in the frame."
+      : `All ${j.screens.length} screens found. Finish on the computer.`, miss.length ? "bad" : "ok");
+    $("pic").src = "data:image/jpeg;base64," + j.overlay; show("pic", true);
+    $("takeText").textContent = "Take another";
+  } catch (e) {
+    say("That photo didn't work", cap(e.message), "bad");
+    $("takeText").textContent = "Try again";
+  }
+  show("busy", false); show("take", true); show("pick", true);
+}
+for (const id of ["cam", "lib"]) $(id).addEventListener("change", (e) => { const f = e.target.files[0]; e.target.value = ""; send(f); });
+// "Take another" after a result needs the dots back before the camera opens.
+$("cam").addEventListener("click", () => { dots(); });
+dots();
+</script>
+</body>
+</html>

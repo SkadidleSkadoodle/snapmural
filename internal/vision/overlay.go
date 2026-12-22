@@ -14,7 +14,8 @@ import (
 // Outline is a monitor to draw on the review overlay.
 type Outline struct {
 	Label   string
-	H       *H // monitor pixels -> photo pixels; nil = not found
+	H       *H          // monitor pixels -> photo pixels; nil = not found
+	Map     func(Pt) Pt // the exact map, if known: the outline follows a curved screen
 	W, Hgt  int
 	Palette int
 }
@@ -44,14 +45,21 @@ func Overlay(photo image.Image, outs []Outline, blobs []Blob, width int) *image.
 			continue
 		}
 		c := Palette[o.Palette%len(Palette)]
-		corners := []Pt{{0, 0}, {float64(o.W), 0}, {float64(o.W), float64(o.Hgt)}, {0, float64(o.Hgt)}}
-		var ps []Pt
-		for _, k := range corners {
-			p := o.H.Apply(k)
-			ps = append(ps, Pt{p.X * s, p.Y * s})
+		at := o.Map
+		if at == nil {
+			at = o.H.Apply
 		}
-		for i := range ps {
-			line(img, ps[i], ps[(i+1)%4], c, 3)
+		corners := []Pt{{0, 0}, {float64(o.W), 0}, {float64(o.W), float64(o.Hgt)}, {0, float64(o.Hgt)}}
+		const steps = 16
+		for i, a := range corners {
+			b := corners[(i+1)%4]
+			prev := at(a)
+			for k := 1; k <= steps; k++ {
+				f := float64(k) / steps
+				p := at(Pt{a.X + (b.X-a.X)*f, a.Y + (b.Y-a.Y)*f})
+				line(img, Pt{prev.X * s, prev.Y * s}, Pt{p.X * s, p.Y * s}, c, 3)
+				prev = p
+			}
 		}
 		ctr := o.H.Apply(Pt{float64(o.W) / 2, float64(o.Hgt) / 2})
 		label(img, int(ctr.X*s)-len(o.Label)*7, int(ctr.Y*s), o.Label, 2, c)

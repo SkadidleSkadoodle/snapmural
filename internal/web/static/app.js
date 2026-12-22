@@ -5,6 +5,8 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+// put sets an element's content only when it differs: replacing a button while it is being pressed loses the click.
+const put = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };
 const NS = "http://www.w3.org/2000/svg";
 
 const S = {
@@ -24,7 +26,9 @@ const S = {
   framesSaved: {},       // key -> {zoom, dx, dy, flipX, flipY} as stored
   framesLoading: {},
   activeKey: "",
-  moveImg: false,
+  edit: null,            // what the editor lets you change: null (locked), "image" or "monitors"; see setEdit
+  moveImg: false,        // S.edit === "image"
+  undo: [], undoKind: "", undoAt: 0,
   imgDrag: null,
   imgResize: null,
   lib: [],
@@ -44,12 +48,19 @@ async function api(path, body) {
 }
 
 let toastTimer;
-function toast(msg, err = false) {
+// toast shows a message; action {label, run} adds a button to it, such as Undo.
+function toast(msg, err = false, action = null) {
   const t = $("#toast");
   t.textContent = msg;
+  if (action) {
+    const b = document.createElement("button");
+    b.textContent = action.label;
+    b.addEventListener("click", () => { t.classList.add("hidden"); action.run(); });
+    t.append(b);
+  }
   t.className = "toast" + (err ? " err" : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add("hidden"), err ? 7000 : 3000);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), err ? 7000 : action ? 6000 : 3000);
 }
 const fail = (e) => toast(e.message || String(e), true);
 
@@ -58,17 +69,13 @@ async function loadStatus() {
   S.status = await api("/api/status");
   const st = S.status;
   $("#status").innerHTML = `<b>${st.monitors}</b> monitors · layout <b>${esc(st.activeLayout)}</b> · desktops <b>${esc(st.desktopMode)}</b>` +
-    (st.overlay ? ` · <b style="color:var(--accent2)">${{ calibrate: "calibrating", identify: "identifying", photo: "dot pattern up" }[st.overlay] || st.overlay}</b>` : "");
-  $("#btnDots").classList.toggle("on", st.overlay === "photo");
+    (st.overlay ? ` · <b style="color:var(--accent2)">${{ calibrate: "calibrating", identify: "identifying", photo: "dots up", check: "checking" }[st.overlay] || st.overlay}</b>` : "");
   $("#btnIdentify").classList.toggle("on", st.overlay === "identify");
-  $("#btnIdentify").textContent = st.overlay === "identify" ? "Hide numbers" : "Identify";
-  $("#btnDots").textContent = st.overlay === "photo" ? "Hide dot pattern" : "Show dot pattern";
-  S.calibrating = st.overlay === "calibrate";
-  $("#btnCalibrate").classList.toggle("on", S.calibrating);
-  $("#about").textContent = `Spanwall ${st.version} · pid ${st.pid} · up ${st.uptime} · settings in ${st.configDir}`;
-  $("#chkAuto").checked = st.autoSwitch;
-  if (document.activeElement !== $("#inpDir")) $("#inpDir").value = st.wallpaperDir;
+  $("#btnIdentify").textContent = st.overlay === "identify" ? "Hide numbers" : "Show numbers";
+  S.calibrating = st.overlay === "calibrate" && Date.now() - (S.calStopped || 0) > 1500; // an answer from before it stopped may still come in
+  if (S.calibrating && S.edit !== "monitors" && S.vb) setEdit("monitors"); // the page was reloaded, or Claude started it
   showSlideshow();
+  renderPhoto();
 }
 
 async function loadLayout(keepEdits = false) {
@@ -204,7 +211,7 @@ function fit() {
   if (LV.on) b = liveFitBox(b); // show the scene's whole canvas
   const wrap = $("#canvasWrap");
   const aspect = wrap.clientWidth > 0 && wrap.clientHeight > 0 ? wrap.clientWidth / wrap.clientHeight : 1.6;
-  const m = Math.max(b.w, b.h) * 0.12 + 40;
+  const m = Math.max(b.w, b.h) * 0.08 + 10; // room for the turn handles
   let w = b.w + 2 * m, h = b.h + 2 * m;
   if (w / h < aspect) w = h * aspect; else h = w / aspect;
   S.vb = { x: b.x0 + b.w / 2 - w / 2, y: b.y0 + b.h / 2 - h / 2, w, h };
@@ -220,7 +227,6 @@ function wallpaperPath() {
 function render() {
   const svg = $("#canvas");
   if (!S.vb) return;
-  updateFlipButtons();
   const { x, y, w, h } = S.vb;
   svg.setAttribute("viewBox", `${x} ${y} ${w} ${h}`);
   const b = bbox();
@@ -276,20 +282,17 @@ function render() {
           out += `<rect class="imghandle ${c}" data-corner="${c}" x="${x - hs / 2}" y="${y - hs / 2}" width="${hs}" height="${hs}"/>`;
         });
         // Curved arrows just outside the left and right edges: drag to rotate.
-        const R = hs * 1.9, sw = R * 0.14, hs70 = Math.sin(70 * Math.PI / 180), hc70 = Math.cos(70 * Math.PI / 180);
-        [[-1, r.x - R * 1.5], [1, r.x + r.w + R * 1.5]].forEach(([side, x]) => {
+        // Drawn in screen pixels, so they stay slim at any zoom and window size.
+        const cv = $("#canvas"), px = Math.max(S.vb.w / (cv.clientWidth || 1), S.vb.h / (cv.clientHeight || 1));
+        const R = 46, A = 0.6, HL = 0.36, HW = 7.5; // arc radius, half angle to the heads, head length (radians), half width
+        [[-1, r.x - 30 * px], [1, r.x + r.w + 30 * px]].forEach(([side, x]) => {
           const [hx, hy] = turn(x, cy);
-          // A 140 degree arc bulging outwards, with an arrowhead at each end
-          // pointing along the arc.
-          const x0 = side * R * hc70, y0 = R * hs70;
-          const head = (px, py, dx, dy) => { const L = R * 0.42, nx = -dy, ny = dx;
-            return `M ${px + nx * L * 0.6 - dx * L} ${py + ny * L * 0.6 - dy * L} L ${px} ${py} L ${px - nx * L * 0.6 - dx * L} ${py - ny * L * 0.6 - dy * L}`; };
-          const top = head(x0, -y0, -hs70 * side, -hc70);
-          const bot = head(x0, y0, -hs70 * side, hc70);
-          out += `<g class="rotarrow" data-rot="1" transform="translate(${hx} ${hy}) rotate(${rot})">` +
-            `<circle r="${R * 1.25}" class="rothit"/>` +
-            `<path d="M ${x0} ${-y0} A ${R} ${R} 0 0 ${side > 0 ? 1 : 0} ${x0} ${y0} ${top} ${bot}" stroke-width="${sw}"/>` +
-            `<title>Drag to rotate (Shift: 15° steps)</title></g>`;
+          const at = (q, rad = R) => `${(side * (rad * Math.cos(q) - R)).toFixed(2)} ${(rad * Math.sin(q)).toFixed(2)}`;
+          const head = (e) => `M ${at(e * (A + HL))} L ${at(e * A, R + HW)} Q ${at(e * (A + HL * 0.3))} ${at(e * A, R - HW)} Z`;
+          const arc = `M ${at(-A - HL * 0.3)} A ${R} ${R} 0 0 ${side > 0 ? 1 : 0} ${at(A + HL * 0.3)}`, heads = head(-1) + " " + head(1);
+          out += `<g class="rotarrow${S.imgRotate ? " on" : ""}" data-rot="1" transform="translate(${hx} ${hy}) rotate(${rot}) scale(${px})">` +
+            `<title>Drag to turn (Shift: 15° steps)</title><rect class="rothit" x="-26" y="-50" width="52" height="100" rx="20"/>` +
+            `<path class="edge" d="${arc} ${heads}"/><path class="arc" d="${arc}"/><path class="heads" d="${heads}"/></g>`;
         });
       }
     });
@@ -303,19 +306,19 @@ function render() {
     const q = viewQuad(p);
     if (q) {
       // Photo-measured shape inside its bounding box (which is what you drag).
-      out += `<rect class="frame bbox" width="${W(d)}" height="${Hh(d)}" rx="3"/>`;
+      if (S.edit === "monitors") out += `<rect class="frame bbox" width="${W(d)}" height="${Hh(d)}" rx="3"/>`;
       out += `<polygon class="quad" transform="translate(${-p.xMM} ${-p.yMM})" points="${quadPts(q)}"/>`;
     } else out += `<rect class="frame" width="${W(d)}" height="${Hh(d)}" rx="3"/>`;
     out += `<text x="${fs * 0.6}" y="${fs * 1.6}" font-size="${fs * 1.3}" font-weight="700">${i + 1}</text>`;
     out += `<text x="${fs * 0.6 + fs * 1.2}" y="${fs * 1.5}" font-size="${fs * 0.85}" font-weight="600">${esc(d.name)}</text>`;
-    out += `<text class="sub" x="${fs * 0.6}" y="${Hh(d) - fs * 0.6}" font-size="${fs * 0.7}">${r1(p.xMM)}, ${r1(p.yMM)} mm${(p.scale || 1) !== 1 ? " · ×" + (p.scale).toFixed(3) : ""}${p.unplaced ? " · not placed yet" : ""}</text>`;
+    if (S.edit === "monitors") out += `<text class="sub" x="${fs * 0.6}" y="${Hh(d) - fs * 0.6}" font-size="${fs * 0.7}">${r1(p.xMM)}, ${r1(p.yMM)} mm${(p.scale || 1) !== 1 ? " · ×" + (p.scale).toFixed(3) : ""}${p.unplaced ? " · not placed yet" : ""}</text>`;
     out += `</g>`;
   });
   for (const g of S.guides) {
     out += g.axis === "x" ? `<line class="guide" x1="${g.v}" x2="${g.v}" y1="${y}" y2="${y + h}"/>` : `<line class="guide" y1="${g.v}" y2="${g.v}" x1="${x}" x2="${x + w}"/>`;
   }
   svg.innerHTML = out;
-  updateDirty();
+  showBars();
   renderSide();
   if (LV.on) liveAfterRender();
 }
@@ -362,6 +365,13 @@ function initCanvas() {
       if (v && v.key !== S.activeKey) { S.activeKey = v.key; }
     }
     act();
+    if (!S.edit) { // locked: a click picks a monitor to look at, a drag does nothing
+      const g = e.target.closest(".mon");
+      S.lockDrag = { x: e.clientX, y: e.clientY };
+      S.sel = g && !LV.on ? g.dataset.id : null; $("#side").dataset.for = ""; render();
+      return;
+    }
+    if (S.moveImg) editMark();
     if (S.moveImg && S.frame && e.target.closest("[data-rot]")) {
       const r = imgRect(activeB()), p = svgPoint(e);
       const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
@@ -392,15 +402,19 @@ function initCanvas() {
       return;
     }
     const g = e.target.closest(".mon");
-    if (!g) { S.sel = null; render(); return; }
+    if (S.edit !== "monitors") return;
+    if (!g) return;
+    editMark();
     const id = g.dataset.id;
     S.sel = id;
+    if (document.activeElement && $("#side").contains(document.activeElement)) document.activeElement.blur();
     const p0 = svgPoint(e);
     S.dragging = { id, ox: S.cur[id].xMM, oy: S.cur[id].yMM, px: p0.x, py: p0.y };
     svg.setPointerCapture(e.pointerId);
     render();
   });
   svg.addEventListener("pointermove", (e) => {
+    if (S.lockDrag) { if (Math.hypot(e.clientX - S.lockDrag.x, e.clientY - S.lockDrag.y) > 8) { S.lockDrag = null; lockedNag(); } return; }
     if (S.imgRotate) {
       const d = S.imgRotate, p = svgPoint(e);
       let deg = d.rot0 + (Math.atan2(p.y - d.cy, p.x - d.cx) - d.a0) * 180 / Math.PI;
@@ -448,6 +462,7 @@ function initCanvas() {
     calibrateSoon();
   });
   const end = () => {
+    S.lockDrag = null;
     if (S.imgDrag || S.imgResize || S.imgRotate) { S.imgDrag = null; S.imgResize = null; S.imgRotate = null; render(); return; }
     if (!S.dragging) return;
     S.dragging = null; S.guides = [];
@@ -457,30 +472,28 @@ function initCanvas() {
   svg.addEventListener("pointercancel", end);
   // Scroll zooms the wallpaper around the cursor in Move image mode.
   svg.addEventListener("wheel", (e) => {
+    if (!S.edit) { lockedNag(); return; }
     act();
     if (!S.moveImg || !S.frame) return;
     e.preventDefault();
-    const b = activeB(), r = imgRect(b), p = svgPoint(e);
-    const u = (p.x - r.x) / r.w, v = (p.y - r.y) / r.h;
-    const z = Math.min(10, Math.max(0.25, S.frame.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08)));
-    const w = S.frame.w * r.base * z, h = S.frame.h * r.base * z;
-    S.frame.zoom = z;
-    S.frame.dx = (p.x - u * w - (b.x0 + b.w / 2 - w / 2)) / w;
-    S.frame.dy = (p.y - v * h - (b.y0 + b.h / 2 - h / 2)) / h;
-    render();
+    editMark("zoom");
+    setZoom(S.frame.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08), svgPoint(e));
   }, { passive: false });
   window.addEventListener("resize", () => { fit(); render(); });
   document.addEventListener("keydown", (e) => {
-    if (!$("#tab-layout").classList.contains("active")) return;
+    if (!$("#tab-layout").classList.contains("active") || !S.edit) return; // locked: keys do nothing
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); editUndo(); return; }
+    if (e.key === "Escape") { if (isDirty()) toast("Save or Cancel to stop editing"); else $("#btnRevert").click(); return; }
     // Move image mode: arrows move the wallpaper (1 mm, Shift 10 mm, Alt 0.2 mm);
     // + and - zoom by 1% (Shift 5%).
     if (S.moveImg) act();
-    if (S.moveImg && S.frame && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+    if (S.moveImg && S.frame) {
       const step = e.shiftKey ? 10 : e.altKey ? 0.2 : 1;
       const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
       const r = imgRect(activeB());
       if (d) {
-        e.preventDefault();
+        e.preventDefault(); editMark("nudge");
         S.frame.dx += d[0] / r.w;
         S.frame.dy += d[1] / r.h;
         render();
@@ -488,7 +501,7 @@ function initCanvas() {
       }
       if ((e.key === "[" || e.key === "]" || e.key === "{" || e.key === "}") && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        const step = e.shiftKey ? 15 : e.altKey ? 0.1 : 1;
+        const step = e.shiftKey ? 15 : e.altKey ? 0.1 : 1; editMark("turn");
         setRotate((S.frame.rotate || 0) + (e.key === "]" || e.key === "}" ? step : -step));
         return;
       }
@@ -499,24 +512,16 @@ function initCanvas() {
       }
       if (["+", "=", "-", "_"].includes(e.key)) {
         e.preventDefault();
-        const b = activeB(), cx = r.x + r.w / 2, cy = r.y + r.h / 2; // zoom about the image centre
-        const f = (e.key === "+" || e.key === "=" ? 1 : -1) * (e.shiftKey ? 0.05 : 0.01);
-        const z = Math.min(10, Math.max(0.25, S.frame.zoom * (1 + f)));
-        const w = S.frame.w * r.base * z, h = S.frame.h * r.base * z;
-        S.frame.zoom = z;
-        S.frame.dx = (cx - w / 2 - (b.x0 + b.w / 2 - w / 2)) / w;
-        S.frame.dy = (cy - h / 2 - (b.y0 + b.h / 2 - h / 2)) / h;
-        render();
+        editMark("zoom");
+        setZoom(S.frame.zoom * (1 + (e.key === "+" || e.key === "=" ? 1 : -1) * (e.shiftKey ? 0.05 : 0.01))); // about the picture's centre
         return;
       }
     }
-    if (!S.sel) return;
-    if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+    if (!S.sel || S.edit !== "monitors") return;
     const step = e.shiftKey ? 10 : e.altKey ? 0.2 : 1;
     const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
     if (d) { e.preventDefault(); nudge(d[0], d[1]); }
-    if (e.key === "Escape") { S.sel = null; render(); }
-    if (e.key === "Tab") {
+    if (e.key === "Tab" && (document.activeElement === document.body)) { // cycles the monitors, unless the keyboard is in the page's controls
       e.preventDefault();
       const i = S.displays.findIndex((x) => x.id === S.sel);
       S.sel = S.displays[(i + (e.shiftKey ? S.displays.length - 1 : 1)) % S.displays.length].id;
@@ -526,6 +531,8 @@ function initCanvas() {
 }
 
 function nudge(dx, dy) {
+  if (S.edit !== "monitors" || !S.sel) return;
+  editMark("nudge");
   const p = S.cur[S.sel];
   S.cur[S.sel] = { ...p, xMM: r1(p.xMM + dx), yMM: r1(p.yMM + dy) };
   render();
@@ -553,7 +560,7 @@ function needHTML() {
   if (!n) return "";
   let cur = "";
   const v = act(), f = v && S.frames[v.key];
-  if (f && f.w && f.h && !v.ids) {
+  if (f && f.w && f.h && !v.ids && !f.live) {
     const k = Math.max(n.w / (f.w * (f.zoom || 1)), n.h / (f.h * (f.zoom || 1)));
     cur = k <= 1.001 ? `<div class="ok">Current wallpaper ${f.w} × ${f.h}: sharp on every monitor</div>`
       : `<div class="warn">Current wallpaper ${f.w} × ${f.h}: ${n.who.name} is upscaled ${k.toFixed(2)}×</div>`;
@@ -564,66 +571,79 @@ function needHTML() {
     <div class="note">Anything at least this big covers every monitor with no upscaling. A different shape still works: the extra is cropped.</div></div>`;
 }
 
+// The panel beside the editor: the live scene's settings (live-ui.js), or for an
+// image where it sits and how big it is, with the monitors listed below. A
+// monitor's own numbers can only be changed while moving monitors.
 function renderSide() {
-  if (LV.on) { liveRenderSide(); return; }
   const side = $("#side");
-  if (side.dataset.mode === "live") { side.dataset.mode = ""; side.classList.remove("live-side"); }
+  if (LV.on && S.edit !== "monitors") { liveRenderSide(); return; }
+  if (side.dataset.mode === "live") { side.dataset.mode = ""; side.classList.remove("live-side"); side._html = null; side.dataset.for = ""; }
   const d = S.sel && disp(S.sel);
-  if (!d) { side.innerHTML = needHTML() + `<div class="empty">Select a monitor to edit its position.<br><br>Moving a monitor <b>up</b> here moves the image on it <b>down</b>.</div>`; return; }
-  if (side.dataset.for === d.id && side.contains(document.activeElement) && document.activeElement.tagName === "INPUT") {
-    if ($("#needBox")) $("#needBox").innerHTML = needHTML();
-    const p = S.cur[d.id];
-    if (document.activeElement.id !== "sx") $("#sx").value = p.xMM;
-    if (document.activeElement.id !== "sy") $("#sy").value = p.yMM;
-    if (document.activeElement.id !== "ss") $("#ss").value = (p.scale || 1).toFixed(4);
+  const list = `<h4>Monitors</h4><div class="monlist">${S.displays.map((m, i) => `<button data-pick="${esc(m.id)}" class="${m.id === S.sel ? "on" : ""}" aria-pressed="${m.id === S.sel}"><b>${i + 1}</b>${esc(m.name)}<span class="muted">${m.resW} × ${m.resH}</span></button>`).join("")}</div>`;
+  if (!d) {
+    side.dataset.for = "";
+    const img = wallpaperPath(), v = act(), f = S.frame;
+    const on = !S.img && !(LV.st && LV.st.enabled);
+    const where = f ? `${Math.round(f.zoom * 100)}% size` + (Math.abs(f.dx) + Math.abs(f.dy) > 1e-4 ? ", moved" : ", centred") + (f.rotate ? `, turned ${r1(f.rotate)}°` : "") + (f.flipX || f.flipY ? ", mirrored" : "") : "";
+    put(side, img ? `<h3 class="fname">${esc(img.split(/[\\/]/).pop())}</h3><div class="placestate ${on ? "" : "moved"}"><b>${on ? "On your desktop" : "Preview, not on your desktop"}</b><span>${esc(where)}</span></div>
+        <div class="row">${S.edit === "image" ? "" : `<button data-sideact="edit">Edit position</button>`}<button data-sideact="library">Choose another</button></div>${needHTML()}${list}`
+      : `<h3>No wallpaper to show</h3><p class="muted">Pick one in the Library, or move your monitors to match your desk first.</p><div class="row"><button class="primary" data-sideact="library">Open the Library</button></div>${needHTML()}${list}`);
     return;
   }
-  const p = S.cur[d.id];
-  side.dataset.for = d.id;
-  side.innerHTML = `
+  const edit = S.edit === "monitors", key = d.id + (edit ? "+edit" : ""), p = S.cur[d.id];
+  if (side.dataset.for === key && side.contains(document.activeElement)) { // typing or nudging here: only the numbers follow
+    if ($("#needBox")) put($("#needBox"), needHTML());
+    for (const [id, v] of [["sx", p.xMM], ["sy", p.yMM], ["ss", (p.scale || 1).toFixed(4)]]) if ($("#" + id) && document.activeElement.id !== id) $("#" + id).value = v;
+    return;
+  }
+  side.dataset.for = key;
+  const off = edit ? "" : "disabled";
+  put(side, `${edit ? "" : `<button class="linkback" data-pick="">‹ Wallpaper</button>`}
     <h3>${esc(d.name)}</h3><div class="id">${esc(d.id)}</div>
     <div class="kv"><span>Resolution</span><span>${d.resW} × ${d.resH}</span>
       <span>Size</span><span>${r1(d.widthMM)} × ${r1(d.heightMM)} mm</span>
       <span>Density</span><span>${d.ppi.toFixed(1)} PPI</span>
       <span>Windows puts it at</span><span>${d.windowsX}, ${d.windowsY}</span></div>
-    <label>Position (mm)</label>
-    <div class="pair"><input id="sx" type="number" step="0.5" value="${p.xMM}" title="x"><input id="sy" type="number" step="0.5" value="${p.yMM}" title="y"></div>
-    <label>Apparent scale (1 = physical size; photo calibration sets this)</label>
-    <input id="ss" type="number" step="0.005" min="0.5" max="2" value="${(p.scale || 1).toFixed(4)}">
-    ${p.quad ? `<div class="row"><span class="muted">Perspective shape from photo calibration</span><button id="btnShape" title="Use a plain rectangle again">Reset shape</button></div>` : ""}
-    <div class="nudge"><span></span><button data-n="0,-1">↑</button><span></span>
-      <button data-n="-1,0">←</button><button data-n="0,1">↓</button><button data-n="1,0">→</button></div>
-    <label>Measured visible size (mm), if the detected one is off</label>
-    <div class="pair"><input id="sw" type="number" step="0.5" value="${r1(d.widthMM)}"><input id="sh" type="number" step="0.5" value="${r1(d.heightMM)}"></div>
-    <div class="row"><button id="btnSize">Save size</button><button id="btnSizeReset">Use detected</button></div>
-    <div class="note">The detected size comes from the monitor's EDID and is usually right to about 1 mm. Measure only the lit area, not the bezel.</div>
-    <div id="needBox">${needHTML()}</div>`;
-  const setXY = () => {
-    const x = parseFloat($("#sx").value), y = parseFloat($("#sy").value);
-    const k = parseFloat($("#ss").value);
-    if (isFinite(x) && isFinite(y)) { S.cur[d.id] = { ...S.cur[d.id], xMM: r1(x), yMM: r1(y), scale: isFinite(k) && k > 0 ? k : 1 }; render(); calibrateSoon(); }
-  };
-  if ($("#btnShape")) $("#btnShape").addEventListener("click", () => { S.cur[d.id] = { ...S.cur[d.id], quad: null, mesh: null, qb: null, resetShape: true }; side.dataset.for = ""; render(); toast("Shape reset; Save to keep it"); });
-  $("#sx").addEventListener("input", setXY);
-  $("#sy").addEventListener("input", setXY);
-  $("#ss").addEventListener("input", setXY);
-  $$(".nudge button", side).forEach((b) => b.addEventListener("click", () => { const [dx, dy] = b.dataset.n.split(",").map(Number); nudge(dx, dy); }));
-  $("#btnSize").addEventListener("click", async () => {
-    try {
-      await api("/api/config", { monitor: d.id, widthMM: parseFloat($("#sw").value), heightMM: parseFloat($("#sh").value) });
-      toast("Size saved"); await loadLayout(true);
-    } catch (e) { fail(e); }
-  });
-  $("#btnSizeReset").addEventListener("click", async () => {
-    try { await api("/api/config", { monitor: d.id, clearSize: true }); toast("Using the detected size"); await loadLayout(true); } catch (e) { fail(e); }
-  });
+    ${edit ? "" : `<div class="callout">Where it sits is locked.<button data-sideact="monitors">Move monitors</button></div>`}
+    <label for="sx">Position on your desk, mm (left, top)</label>
+    <div class="pair"><input id="sx" type="number" step="0.5" value="${p.xMM}" aria-label="Left, mm" ${off}><input id="sy" type="number" step="0.5" value="${p.yMM}" aria-label="Top, mm" ${off}></div>
+    ${edit ? `<div class="nudge"><span></span><button data-n="0,-1" aria-label="Up 1 mm">↑</button><span></span>
+      <button data-n="-1,0" aria-label="Left 1 mm">←</button><button data-n="0,1" aria-label="Down 1 mm">↓</button><button data-n="1,0" aria-label="Right 1 mm">→</button></div>
+      <div class="note">Moving a monitor <b>up</b> here moves the image on it <b>down</b>.</div>` : ""}
+    <label for="ss">Apparent size (1 = its real size, set by photo calibration)</label>
+    <input id="ss" type="number" step="0.005" min="0.5" max="2" value="${(p.scale || 1).toFixed(4)}" ${off}>
+    ${p.quad ? `<div class="row"><span class="muted">Shape measured from your photo</span>${edit ? `<button data-sideact="shape" title="Use a plain rectangle again">Reset shape</button>` : ""}</div>` : ""}
+    ${edit ? `<label for="sw">Lit area measured with a ruler, mm (width, height)</label>
+    <div class="pair"><input id="sw" type="number" step="0.5" value="${r1(d.widthMM)}" aria-label="Width, mm"><input id="sh" type="number" step="0.5" value="${r1(d.heightMM)}" aria-label="Height, mm"></div>
+    <div class="row"><button data-sideact="size">Save size</button><button data-sideact="sizereset">Use detected</button></div>
+    <div class="note">The monitor reports its own size, usually right to about 1 mm. Leave out the bezel if you measure.</div>` : ""}
+    ${list}<div id="needBox">${needHTML()}</div>`);
 }
 
-function updateDirty() {
-  const dirty = isDirty();
-  $("#dirty").classList.toggle("hidden", !dirty);
-  $("#btnSave").disabled = !dirty;
-  $("#btnRevert").disabled = !dirty;
+function initSide() {
+  const side = $("#side"), mine = () => side.dataset.mode !== "live";
+  side.addEventListener("input", (e) => {
+    if (!mine() || !["sx", "sy", "ss"].includes(e.target.id) || S.edit !== "monitors") return;
+    const x = parseFloat($("#sx").value), y = parseFloat($("#sy").value), k = parseFloat($("#ss").value);
+    if (isFinite(x) && isFinite(y)) { editMark(e.target.id); S.cur[S.sel] = { ...S.cur[S.sel], xMM: r1(x), yMM: r1(y), scale: isFinite(k) && k > 0 ? k : 1 }; render(); calibrateSoon(); }
+  });
+  side.addEventListener("click", async (e) => {
+    if (!mine()) return;
+    const n = e.target.closest("[data-n]"), pick = e.target.closest("[data-pick]"), a = e.target.closest("[data-sideact]");
+    if (n) { const [dx, dy] = n.dataset.n.split(",").map(Number); nudge(dx, dy); return; }
+    if (pick) { S.sel = pick.dataset.pick || null; side.dataset.for = ""; pick.blur(); render(); return; }
+    if (!a) return;
+    try {
+      switch (a.dataset.sideact) {
+        case "edit": setEdit("image"); break;
+        case "monitors": setEdit("monitors"); break;
+        case "library": switchTab("library"); break;
+        case "shape": editMark(); S.cur[S.sel] = { ...S.cur[S.sel], quad: null, mesh: null, qb: null, resetShape: true }; side.dataset.for = ""; a.blur(); render(); toast("Plain rectangle again. Save to keep it."); break;
+        case "size": await api("/api/config", { monitor: S.sel, widthMM: parseFloat($("#sw").value), heightMM: parseFloat($("#sh").value) }); toast("Size saved"); await loadLayout(true); break;
+        case "sizereset": await api("/api/config", { monitor: S.sel, clearSize: true }); toast("Using the detected size"); await loadLayout(true); break;
+      }
+    } catch (err) { fail(err); }
+  });
 }
 
 // ---- live calibration -------------------------------------------------------------
@@ -661,6 +681,111 @@ const curQuad = (p) => (p && p.quad ? carried(p, p.quad) : null);
 const viewQuad = (p) => ($("#chkPersp").checked ? curQuad(p) : null);
 const quadPts = (q) => [0, 2, 4, 6].map((i) => `${q[i]},${q[i + 1]}`).join(" ");
 
+// ---- edit modes ------------------------------------------------------------------
+// The editor opens locked: looking, clicking and scrolling change nothing. "Edit
+// position" (S.edit "image") lets the picture or live scene be moved, "Move
+// monitors" ("monitors") the monitors. Cancel puts everything back, saving ends it.
+function setEdit(mode) {
+  if (mode === "image" && !LV.on && (!$("#chkWallpaper").checked || !wallpaperPath())) { toast("Show a wallpaper first: pick one in the Library", true); return; }
+  if (S.edit !== mode) { S.undo = []; S.undoKind = ""; $("#side").dataset.for = ""; }
+  S.edit = mode;
+  S.moveImg = mode === "image";
+  if (mode === "monitors" && !S.sel && S.displays.length) S.sel = S.displays[0].id;
+  if (mode === "image" || LV.on && mode !== "monitors") S.sel = null;
+  render();
+}
+
+// Undo inside an edit: how things stood before each drag, scroll or key press.
+const editState = () => ({ cur: clone(S.cur), frames: Object.fromEntries(Object.entries(S.frames).map(([k, f]) => [k, frameVals(f)])) });
+function editMark(kind) {
+  const now = Date.now();
+  if (kind && kind === S.undoKind && now - S.undoAt < 700) { S.undoAt = now; return; }
+  S.undo.push(editState()); if (S.undo.length > 100) S.undo.shift();
+  S.undoKind = kind; S.undoAt = now;
+}
+function editUndo() {
+  const here = JSON.stringify(editState());
+  let was = S.undo.pop();
+  while (was && JSON.stringify(was) === here) was = S.undo.pop(); // clicks that moved nothing
+  S.undoKind = "";
+  if (was) { S.cur = was.cur; for (const k in was.frames) if (S.frames[k]) Object.assign(S.frames[k], was.frames[k]); $("#side").dataset.for = ""; }
+  render(); calibrateSoon();
+}
+
+function revertEdits() {
+  S.cur = clone(S.saved);
+  for (const k in S.frames) if (S.framesSaved[k]) Object.assign(S.frames[k], S.framesSaved[k]);
+  if (LV.on) livePushFrame();
+  $("#side").dataset.for = "";
+}
+
+async function stopCalibration() {
+  if (!S.calibrating) return;
+  S.calibrating = false; S.calStopped = Date.now();
+  await api("/api/calibrate", { stop: true });
+  S.calStopped = Date.now();
+}
+
+// The bars: which one shows, and what its fields say.
+function showBars() {
+  const tab = $("#tab-layout"), v = act(), f = S.frame, dirty = isDirty();
+  tab.dataset.edit = S.edit || "";
+  $("#canvas").classList.toggle("moving-img", S.moveImg);
+  const scene = LV.on && liveCur(), img = !LV.on && wallpaperPath(), name = scene ? scene.title : img ? img.split(/[\\/]/).pop() : "";
+  $("#editWhat").textContent = S.edit === "monitors" ? `Moving monitors in "${S.view}"` : `Positioning ${name}`;
+  $("#editWhat").title = $("#editWhat").textContent;
+  $("#btnEditImg").disabled = !LV.on && !img;
+  $("#dirty").classList.toggle("hidden", !dirty);
+  $("#btnSave").disabled = !dirty; $("#btnSave").classList.toggle("hidden", LV.on);
+  $("#btnApply").disabled = LV.on && !dirty; $("#btnApply").textContent = LV.on ? "Save" : "Save & apply";
+  $("#btnRevert").textContent = dirty ? "Cancel" : "Done";
+  $("#btnEditUndo").disabled = !S.undo.length;
+  if (f) {
+    const full = f.live ? f.def || 1.5 : 1, a = document.activeElement;
+    if (a !== $("#inpZoom")) $("#inpZoom").value = Math.round(f.zoom / full * 100) + "%";
+    if (a !== $("#inpRot")) $("#inpRot").value = r1(f.rotate || 0) + "°";
+    $("#btnFlipX").classList.toggle("on", !!f.flipX); $("#btnFlipY").classList.toggle("on", !!f.flipY);
+  }
+  $("#btnCalibrate").classList.toggle("hidden", !S.calibrating);
+  $("#btnPhoto").classList.toggle("on", S.calibrating || photoOpen());
+  // Looking at something that isn't on the desktop?
+  const preview = LV.on ? LV.st && !LV.st.enabled : !!S.img || !!(LV.st && LV.st.enabled);
+  $("#btnUse").classList.toggle("hidden", !preview || !name); $("#btnStopPreview").classList.toggle("hidden", !preview);
+  $("#hint").textContent = S.edit === "image" ? "Drag to move. Scroll or drag a corner to resize, a curved arrow to turn. Arrow keys nudge 1 mm (Shift 10, Alt 0.2). Ctrl+Z undoes."
+    : S.edit === "monitors" ? (S.calibrating ? "Drag the monitors until the lines on your real screens run straight across the bezels." : "Drag the monitors to match your desk. Arrow keys nudge 1 mm (Shift 10, Alt 0.2). Alt while dragging turns snapping off. Ctrl+Z undoes.") : Date.now() - nagAt < 4000 ? $("#hint").textContent.replace(/^(?!Locked).*/, "") : "";
+  return v;
+}
+
+let nagAt = 0;
+function lockedNag() { // someone tried to drag while it is locked
+  if (Date.now() - nagAt < 2500) return;
+  nagAt = Date.now();
+  $("#hint").textContent = `Locked so nothing moves by accident. Press Edit position${LV.on ? "" : " or Move monitors"} to change it.`;
+  for (const b of [$("#btnEditImg"), $("#btnEditMon")]) { b.classList.remove("nudge-me"); void b.offsetWidth; b.classList.add("nudge-me"); }
+  setTimeout(() => { if (!S.edit) $("#hint").textContent = ""; }, 4000);
+}
+
+function setZoom(z, about) { // about: a point in mm that stays put (default: the picture's centre)
+  act(); if (!S.frame) return;
+  const b = activeB(), r = imgRect(b), p = about || { x: r.x + r.w / 2, y: r.y + r.h / 2 }, u = (p.x - r.x) / r.w, v = (p.y - r.y) / r.h;
+  z = Math.min(10, Math.max(0.25, z));
+  const w = S.frame.w * r.base * z, h = S.frame.h * r.base * z;
+  S.frame.zoom = z;
+  S.frame.dx = (p.x - u * w - (b.x0 + b.w / 2 - w / 2)) / w;
+  S.frame.dy = (p.y - v * h - (b.y0 + b.h / 2 - h / 2)) / h;
+  render();
+}
+
+function flipImg(axis) { act(); if (S.frame) { editMark(); S.frame[axis] = !S.frame[axis]; render(); } }
+const plainFrame = (f) => Object.assign(f, { zoom: f.def || 1, dx: 0, dy: 0, flipX: false, flipY: false, rotate: 0 });
+
+async function startCalibration() {
+  if (photoOpen()) await closePhoto();
+  setEdit("monitors"); S.calibrating = true; S.calStopped = 0; render();
+  try { await api("/api/calibrate", { layout: S.view, placements: plain(S.cur) }); toast("The lines are on your screens. Drag the monitors here until they run straight across the bezels."); }
+  catch (e) { S.calibrating = false; render(); fail(e); }
+}
+
 // ---- toolbar ------------------------------------------------------------------------
 function initToolbar() {
   $("#layoutSelect").addEventListener("change", async (e) => {
@@ -678,93 +803,104 @@ function initToolbar() {
   });
   $("#chkWallpaper").addEventListener("change", render);
   $("#btnIdentify").addEventListener("click", () => api("/api/identify", { toggle: true })
-    .then((r) => { toast(r.on ? "Numbers are up. Click Identify again to hide them." : "Numbers hidden, wallpaper restored"); return loadStatus(); })
+    .then((r) => { toast(r.on ? "Each monitor shows its number. Click again to hide them." : "Numbers hidden, wallpaper back"); return loadStatus(); })
     .catch(fail));
-  $("#btnCalibrate").addEventListener("click", async () => {
-    try {
-      if (S.calibrating) {
-        await api("/api/calibrate", { stop: true });
-        S.calibrating = false; toast("Calibration off, wallpaper restored");
-      } else {
-        S.calibrating = true;
-        await api("/api/calibrate", { layout: S.view, placements: plain(S.cur) });
-        toast("Calibration pattern is on your screens. Drag until the lines continue straight across the bezels.");
-      }
-      $("#btnCalibrate").classList.toggle("on", S.calibrating);
-    } catch (e) { S.calibrating = false; fail(e); }
+  $("#btnEditImg").addEventListener("click", () => setEdit("image"));
+  $("#btnEditMon").addEventListener("click", () => setEdit("monitors"));
+  $("#btnEditUndo").addEventListener("click", editUndo);
+  $("#btnCalibrate").addEventListener("click", () => stopCalibration().then(() => { render(); toast("Lines down, wallpaper back"); }).catch(fail));
+  $("#btnRevert").addEventListener("click", async () => {
+    revertEdits(); setEdit(null); fit(); render();
+    try { await stopCalibration(); render(); } catch (e) { fail(e); }
   });
-  $("#btnRevert").addEventListener("click", () => {
-    S.cur = clone(S.saved);
-    for (const k in S.frames) if (S.framesSaved[k]) Object.assign(S.frames[k], S.framesSaved[k]);
-    if (LV.on) livePushFrame(true);
-    fit(); render(); calibrateSoon();
-  });
-  $("#btnMoveImg").addEventListener("click", () => {
-    if (LV.on) { // live: drag the scene, or (off) the monitors
-      S.moveImg = !S.moveImg;
-      $("#btnMoveImg").classList.toggle("on", S.moveImg);
-      $("#canvas").classList.toggle("moving-img", S.moveImg);
-      toast(S.moveImg ? "Dragging moves the scene" : "Dragging moves the monitors; Save keeps the layout");
-      render();
-      return;
-    }
-    if (!$("#chkWallpaper").checked || !wallpaperPath()) { toast("Show a wallpaper first (Library: Show in editor, or apply one)", true); return; }
-    S.moveImg = !S.moveImg;
-    $("#btnMoveImg").classList.toggle("on", S.moveImg);
-    $("#canvas").classList.toggle("moving-img", S.moveImg);
-    if (S.moveImg) toast("Drag or use the arrow keys to move the wallpaper; drag a corner, scroll or +/- to resize; drag a curved arrow or press [ ] to rotate (H/V mirror). Save & apply to use it.");
-    render();
-  });
-  $("#btnResetImg").addEventListener("click", () => { act(); if (S.frame) { Object.assign(S.frame, { zoom: S.frame.def || 1, dx: 0, dy: 0, flipX: false, flipY: false, rotate: 0 }); render(); } });
+  const zoomBy = (k) => { act(); if (S.frame) { editMark("zoom"); setZoom(S.frame.zoom * k); } };
+  $("#btnZoomIn").addEventListener("click", () => zoomBy(1.05)); $("#btnZoomOut").addEventListener("click", () => zoomBy(1 / 1.05));
+  $("#inpZoom").addEventListener("change", (e) => { const v = parseFloat(e.target.value.replace(",", ".")); act(); if (S.frame && v > 0) { editMark(); setZoom(v / 100 * (S.frame.live ? S.frame.def || 1.5 : 1)); } });
+  const turn = (d) => { act(); if (S.frame) { editMark("turn"); setRotate(d); } };
+  $("#btnRotL").addEventListener("click", () => turn(((S.frame || {}).rotate || 0) - 90));
+  $("#btnRotR").addEventListener("click", () => turn(((S.frame || {}).rotate || 0) + 90));
+  $("#inpRot").addEventListener("change", (e) => { const v = parseFloat(e.target.value.replace(",", ".")); if (isFinite(v)) turn(v); });
+  for (const id of ["#inpZoom", "#inpRot"]) {
+    $(id).addEventListener("focus", (e) => e.target.select());
+    $(id).addEventListener("blur", render);
+    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === "Escape") e.target.blur(); });
+  }
+  $("#btnFlipX").addEventListener("click", () => flipImg("flipX")); $("#btnFlipY").addEventListener("click", () => flipImg("flipY"));
+  $("#btnResetImg").addEventListener("click", () => { act(); if (S.frame) { editMark(); plainFrame(S.frame); render(); } });
   $("#btnAutoImg").addEventListener("click", async () => {
     const v = act();
-    if (!v) { toast("Show a wallpaper first (Library: Show in editor, or apply one)", true); return; }
+    if (!v) return;
     try {
       await api("/api/framing", { image: v.img, group: v.ids ? v.ids.join(",") : "", auto: true });
-      delete S.frames[v.key]; delete S.framesSaved[v.key]; S.framesLoading[v.key] = false;
+      delete S.frames[v.key]; delete S.framesSaved[v.key]; S.framesLoading[v.key] = false; S.undo = [];
       await loadFrame(v);
       toast(S.status && S.status.smartFrame ? "Smart framing places this image again. Save & apply to use it." : "Back to the plain fill (smart framing is off in Settings)");
     } catch (e) { fail(e); }
   });
-  $("#btnRotL").addEventListener("click", () => { act(); if (S.frame) setRotate((S.frame.rotate || 0) - 90); else toast("Show a wallpaper first", true); });
-  $("#btnRotR").addEventListener("click", () => { act(); if (S.frame) setRotate((S.frame.rotate || 0) + 90); else toast("Show a wallpaper first", true); });
-  $("#inpRot").addEventListener("change", (e) => { const v = parseFloat(e.target.value); if (!isNaN(v)) setRotate(v); });
-  $("#btnSave").addEventListener("click", () => save().then(() => toast("Layout saved")).catch(fail));
-  $("#btnApply").addEventListener("click", async () => {
-    try {
-      if (LV.on) {
-        await save();
-        if (LV.st && !LV.st.enabled) await liveSet({ enabled: true }, "Showing on the desktop"); // a previewed scene
-        else toast("Saved: the animation uses this now");
-        return;
-      }
-      await save();
-      if (S.view !== S.status.activeLayout) await api("/api/layout/action", { action: "activate", name: S.view });
-      const la = S.status.lastApplied;
-      const images = S.img ? [S.img] : la && la.images;
-      if (!images) { toast("Saved. Pick a wallpaper in the Library to apply."); return; }
-      const t0 = performance.now();
-      const res = await api("/api/apply", { images, mode: S.img ? "span" : la.mode, layout: S.view });
-      S.calibrating = false; S.img = null; LV.preview = null;
-      $("#btnCalibrate").classList.remove("on");
-      toast(`Applied in ${Math.round(performance.now() - t0)} ms` + (res.notes && res.notes.length ? " · " + res.notes[res.notes.length - 1] : ""));
-      await refresh(); await liveChanged();
-    } catch (e) { fail(e); }
+  $("#btnSave").addEventListener("click", async () => {
+    try { await save(); await stopCalibration(); setEdit(null); toast("Saved. It's used the next time this is applied."); } catch (e) { fail(e); }
   });
+  const applyNow = async () => {
+    await save(); await stopCalibration();
+    if (LV.on) {
+      setEdit(null);
+      if (LV.st && !LV.st.enabled) await liveSet({ enabled: true }, "Showing on your desktop"); // a previewed scene
+      else toast("Saved, and on your desktop");
+      return;
+    }
+    if (S.view !== S.status.activeLayout) await api("/api/layout/action", { action: "activate", name: S.view });
+    const la = S.status.lastApplied, images = S.img ? [S.img] : la && la.images;
+    if (!images) { setEdit(null); toast("Saved. Pick a wallpaper in the Library to apply."); return; }
+    const res = await api("/api/apply", { images, mode: S.img ? "span" : la.mode, layout: S.view });
+    S.img = null; LV.preview = null; setEdit(null);
+    toast("It's on your desktop" + (res.notes && res.notes.length ? ". " + res.notes[res.notes.length - 1] : ""));
+    await refresh(); await liveChanged();
+  };
+  for (const id of ["#btnApply", "#btnUse", "#btnReapply"]) $(id).addEventListener("click", async (e) => {
+    e.target.disabled = true; closePops();
+    try { await applyNow(); } catch (err) { fail(err); }
+    e.target.disabled = false; render();
+  });
+  $("#btnStopPreview").addEventListener("click", async () => { S.img = null; LV.preview = null; if (isDirty()) revertEdits(); await liveSyncMode(); render(); });
+  // small menus: one open at a time, closed by Esc or a click elsewhere
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pop]"), m = b && $("#" + b.dataset.pop), open = m && m.classList.contains("hidden");
+    if (!b && e.target.closest(".popmenu")) return;
+    closePops();
+    if (open) { m.classList.remove("hidden"); b.setAttribute("aria-expanded", "true"); }
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePops(); });
 }
+function closePops() { for (const b of $$("[data-pop]")) { $("#" + b.dataset.pop).classList.add("hidden"); b.setAttribute("aria-expanded", "false"); } }
 
-// Mirror the active wallpaper view left-right (flipX) or top-bottom (flipY).
-function flipImg(axis) {
-  if (!$("#chkWallpaper").checked || !wallpaperPath()) { toast("Show a wallpaper first (Library: Show in editor, or apply one)", true); return; }
-  act();
-  if (!S.frame) { toast("Image still loading, try again", true); return; }
-  S.frame[axis] = !S.frame[axis];
-  updateFlipButtons();
-  render();
-}
-function updateFlipButtons() {
-  act();
-  if (document.activeElement !== $("#inpRot")) $("#inpRot").value = S.frame ? (S.frame.rotate || 0) : 0;
+// ---- panel width -----------------------------------------------------------------------
+function initSideGrip() {
+  const grip = $("#sideGrip"), ed = $(".editor"), usual = 340, KEY = "spanwall.sideWidth";
+  let w = usual, raf = 0;
+  const set = (v, keep) => {
+    if (!ed.clientWidth) return; // the tab is hidden
+    const max = Math.max(280, Math.min(820, ed.clientWidth - 320));
+    const was = $("#side").offsetWidth;
+    w = Math.round(Math.max(280, Math.min(max, v)));
+    ed.style.setProperty("--side-w", w + "px");
+    grip.setAttribute("aria-valuenow", w); grip.setAttribute("aria-valuemin", 280); grip.setAttribute("aria-valuemax", max);
+    if (keep) try { localStorage.setItem(KEY, w); } catch (e) { /* ignore */ }
+    if (was !== w && !raf) raf = requestAnimationFrame(() => { raf = 0; fit(); render(); });
+  };
+  try { set(+localStorage.getItem(KEY) || usual); } catch (e) { set(usual); }
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); grip.focus(); grip.setPointerCapture(e.pointerId); grip.classList.add("on");
+    const x0 = e.clientX, w0 = w, move = (m) => set(w0 + x0 - m.clientX);
+    const end = () => { grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", end); grip.removeEventListener("pointercancel", end); grip.classList.remove("on"); set(w, true); };
+    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", end); grip.addEventListener("pointercancel", end);
+  });
+  grip.addEventListener("dblclick", () => set(usual, true));
+  grip.addEventListener("keydown", (e) => {
+    const d = { ArrowLeft: 20, ArrowRight: -20 }[e.key];
+    if (d) { e.preventDefault(); e.stopPropagation(); set(w + d, true); }
+  });
+  let saved = 0; try { saved = +localStorage.getItem(KEY) || usual; } catch (e) { saved = usual; }
+  addEventListener("resize", () => { try { saved = +localStorage.getItem(KEY) || usual; } catch (e) { /* ignore */ } set(saved); });
 }
 
 async function save() {
@@ -775,7 +911,7 @@ async function save() {
     else await api("/api/framing", Object.assign({ image: f.img, group: f.ids ? f.ids.join(",") : "" }, frameVals(f)));
     S.framesSaved[k] = frameVals(f);
   }
-  if (LV.on && !monitorsDirty()) { render(); return; } // only the scene's framing changed
+  if (!monitorsDirty() && (LV.on || S.edit !== "monitors")) { render(); return; } // only the picture's position changed
   await api("/api/layout/save", { layout: S.view, placements: plain(S.cur) });
   S.saved = clone(S.cur);
   for (const k in S.saved) delete S.saved[k].unplaced;
@@ -802,358 +938,13 @@ function initWelcome() {
   $("#btnWelcomeDone").addEventListener("click", close);
   $$("#welcome [data-goto]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); switchTab(a.dataset.goto); }));
   $("#wIdentify").addEventListener("click", () => $("#btnIdentify").click());
-  $("#wPhoto").addEventListener("click", () => { $("#welcome").classList.add("hidden"); $("#photoPanel").classList.remove("hidden"); });
+  $("#wPhoto").addEventListener("click", () => { openPhoto(); });
   // Windows' arrangement in pixels, converted with each monitor's density,
   // as a starting point (unsaved until Save).
   $("#wWindows").addEventListener("click", () => {
     for (const d of S.displays) S.cur[d.id] = { xMM: r1(d.windowsX / d.ppi * 25.4), yMM: r1(d.windowsY / d.ppi * 25.4), scale: 1 };
-    fit(); render();
+    setEdit("monitors"); fit(); render();
     toast("Placed from Windows' arrangement. Drag them to where they really are, then Save & apply.");
-  });
-}
-
-// ---- photo calibration --------------------------------------------------------------
-function initPhoto() {
-  $("#btnPhoto").addEventListener("click", () => $("#photoPanel").classList.toggle("hidden"));
-  $("#btnPhotoClose").addEventListener("click", () => $("#photoPanel").classList.add("hidden"));
-  $("#btnDots").addEventListener("click", async () => {
-    try {
-      const on = S.status && S.status.overlay === "photo";
-      await api("/api/photo-pattern", { stop: on });
-      if (!on) { S.calibrating = false; $("#btnCalibrate").classList.remove("on"); }
-      await loadStatus();
-    } catch (e) { fail(e); }
-  });
-  const drop = $("#drop");
-  $("#photoFile").addEventListener("change", (e) => e.target.files[0] && uploadPhoto(e.target.files[0]));
-  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) uploadPhoto(e.dataTransfer.files[0]); });
-}
-
-async function uploadPhoto(file) {
-  const fd = new FormData();
-  fd.append("photo", file);
-  fd.append("mode", $("#photoMode").value);
-  fd.append("layout", S.view);
-  $("#photoResult").innerHTML = `<p class="muted">Analysing ${esc(file.name)}…</p>`;
-  try {
-    const r = await fetch("/api/align", { method: "POST", body: fd });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || r.statusText);
-    showProposal(j);
-    await loadStatus();
-  } catch (e) { $("#photoResult").innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
-}
-
-function showProposal(p) {
-  $("#photoPanel").classList.remove("hidden");
-  const rows = p.monitors.map((m) => `<tr><td>${m.number} ${esc(m.name)}</td>
-    <td>${m.found ? `${m.xMM}, ${m.yMM}` : "—"}</td><td>${m.found ? "×" + m.scale.toFixed(3) : ""}</td>
-    <td>${m.found ? m.movedMM + " mm" : ""}</td><td class="${m.found ? "" : "bad"}">${esc(m.quality)}${m.found && m.quad ? " · perspective shape" : m.found && m.residualMM > 3 ? ` · <span class="bad">${m.residualMM.toFixed(1)} mm left over</span>` : ""}</td></tr>`).join("");
-  $("#photoResult").innerHTML = `
-    <img src="data:image/jpeg;base64,${p.overlay}" alt="Detected screens">
-    <table><tr><th>Monitor</th><th>Position (mm)</th><th>Scale</th><th>Moves</th><th>Quality</th></tr>${rows}</table>
-    <div class="notes">${(p.notes || []).map(esc).join("<br>")} · ${p.mode} mode · ${p.tookMs} ms</div>
-    <div class="row"><button id="btnPropEditor">Load into editor</button><button id="btnPropApply" class="primary">Save &amp; apply</button></div>`;
-  $("#btnPropEditor").addEventListener("click", () => {
-    for (const m of p.monitors) if (m.found) S.cur[m.id] = { xMM: m.xMM, yMM: m.yMM, scale: m.scale, quad: m.quad || null, mesh: m.mesh || null, meshNX: m.mesh ? 17 : 0, meshNY: m.mesh ? 9 : 0, qb: m.quad ? { xMM: m.xMM, yMM: m.yMM, scale: m.scale } : null };
-    if (S.view !== p.layout) S.view = p.layout;
-    fit(); render(); calibrateSoon();
-    $("#photoPanel").classList.add("hidden");
-    toast("Loaded the photo result as unsaved edits. Check it with Live calibration, then Save & apply.");
-  });
-  $("#btnPropApply").addEventListener("click", async () => {
-    try { await api("/api/align/apply", {}); toast("Layout saved and wallpaper re-applied"); $("#photoPanel").classList.add("hidden"); S.cur = {}; await refresh(); } catch (e) { fail(e); }
-  });
-}
-
-// ---- library ----------------------------------------------------------------------
-async function loadLibrary() {
-  try {
-    const [r] = await Promise.all([api("/api/wallpapers"), liveLoadScenes()]);
-    S.lib = r.images || [];
-    S.folders = r.folders || [];
-    $("#libDir").textContent = r.dir;
-    renderLibrary();
-    showSlideshow();
-  } catch (e) { fail(e); }
-}
-
-const inFolder = (im, name) => (im.folders || []).some((f) => f.toLowerCase() === name.toLowerCase());
-
-function renderLibTabs() {
-  const tab = S.libTab;
-  if (!["all", "fav", "ban", "live", "livefav"].includes(tab) && !S.folders.some((f) => f.name.toLowerCase() === tab.toLowerCase())) S.libTab = "all";
-  const n = (pred) => S.lib.filter(pred).length;
-  const tabs = [["all", "All wallpapers", S.lib.length], ["fav", "Favourites", n((im) => im.rating === "fav")], ["live", "Live wallpapers", LV.scenes.length], ["livefav", "Live favourites", LV.scenes.filter((sc) => sc.rating === "fav").length]]
-    .concat(S.folders.map((f) => [f.name, f.name, f.count]));
-  const bans = n((im) => im.rating === "ban");
-  if (bans) tabs.push(["ban", "Banned", bans]);
-  const cur = S.folders.find((f) => f.name.toLowerCase() === S.libTab.toLowerCase());
-  $("#libTabs").innerHTML = tabs.map(([k, label, c]) => `<button data-libtab="${esc(k)}" class="${k.toLowerCase() === S.libTab.toLowerCase() ? "active" : ""}">${esc(label)}<span class="n">${c}</span></button>`).join("") +
-    `<button class="new" data-libnew="1" title="Make a folder; a wallpaper can be in several">+ New folder</button>` +
-    (S.libTab === "live" || S.libTab === "livefav" ? `<span class="tools"><button data-livemake="1" title="Turn a GIF, video or picture into ASCII art">+ From a GIF, video or picture</button></span>` : "") +
-    (cur && !cur.builtin ? `<span class="tools"><button data-libren="1">Rename</button><button data-libdel="1" class="danger">Delete folder</button></span>` : "");
-}
-
-function renderLibrary() {
-  renderLibTabs();
-  if (S.libTab === "live" || S.libTab === "livefav") { liveRenderCards(S.libTab === "livefav"); return; }
-  const cur = wallpaperPath();
-  const t = S.libTab;
-  const keep = (im) => t === "all" || (t === "fav" ? im.rating === "fav" : t === "ban" ? im.rating === "ban" : inFolder(im, t));
-  const cards = S.lib.map((im, i) => !keep(im) ? "" : `
-      <div class="card ${im.path === cur ? "current" : ""} ${im.rating === "ban" ? "banned" : ""}" style="--ar:${im.width && im.height ? Math.min(6, Math.max(0.4, im.width / im.height)).toFixed(4) : 1.7778}">
-        <img loading="lazy" src="/api/thumb?w=${im.width / im.height > 2.2 ? 1200 : 640}&trim=0&image=${encodeURIComponent(im.path)}" data-i="${i}" title="Show in the layout editor">
-        <div class="meta"><b title="${esc(im.name)}">${esc(im.name)}</b><span class="muted">${im.width}×${im.height} · ${im.ratio}</span></div>
-        <div class="rate">
-          <button data-rate="fav" data-i="${i}" class="${im.rating === "fav" ? "on" : ""}" title="Favourite: comes up more often in the slideshow">★</button>
-          <button data-rate="ban" data-i="${i}" class="${im.rating === "ban" ? "on" : ""}" title="Never show in the slideshow">Ban</button>
-          <button class="fbtn" data-fmenu="${i}" title="${esc((im.folders || []).join(", ") || "In no folder")}">Folders${im.folders && im.folders.length ? " (" + im.folders.length + ")" : ""} ▾</button>
-          <button class="rm" data-remove="${i}" title="Remove from the library (moves the file to the Recycle Bin)">🗑</button>
-        </div>
-        <div class="acts"><button data-act="show" data-i="${i}">Show in editor</button><button data-act="apply" data-i="${i}" class="primary">Apply</button></div>
-      </div>`).join("");
-  const empty = !S.lib.length ? "No images in this folder yet." : t === "fav" ? "No favourites yet: press ★ on a wallpaper." :
-    t === "all" ? "" : "Nothing here yet: use a wallpaper's Folders ▾ menu to add it.";
-  $("#libGrid").innerHTML = cards.trim() ? cards + `<div class="fill"></div>` : `<p class="muted" style="padding:18px">${empty}</p>`;
-}
-
-// Folder checkboxes for one wallpaper, next to its Folders button.
-function openFolderMenu(i, btn) {
-  const im = S.lib[i];
-  const m = $("#folderMenu");
-  m.innerHTML = S.folders.map((f) => `<label><input type="checkbox" data-fold="${esc(f.name)}" ${inFolder(im, f.name) ? "checked" : ""}> ${esc(f.name)}</label>`).join("") +
-    `<div class="add"><button data-foldnew="1">+ New folder…</button></div>`;
-  m.dataset.i = i;
-  m.classList.remove("hidden");
-  const r = btn.getBoundingClientRect();
-  const h = m.offsetHeight, w = m.offsetWidth;
-  m.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + "px";
-  m.style.top = (r.bottom + 4 + h > innerHeight ? r.top - h - 4 : r.bottom + 4) + "px";
-}
-const closeFolderMenu = () => $("#folderMenu").classList.add("hidden");
-
-async function newFolder(addIndex) {
-  const name = (prompt("Folder name") || "").trim();
-  if (!name) return null;
-  try {
-    await api("/api/folders", { action: "create", name });
-    if (addIndex !== undefined) await api("/api/rate", { image: S.lib[addIndex].path, folder: name, in: true });
-    toast(`Folder ${name} made` + (addIndex !== undefined ? ` with ${S.lib[addIndex].name} in it` : ""));
-    return name;
-  } catch (e) { fail(e); return null; }
-}
-
-// fmtMinutes writes a slideshow interval the short way: 45 min, 2 hours,
-// 1 day 6 hours, 1 hour 30 min.
-function fmtMinutes(m) {
-  const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
-  const part = (n, one, many) => (n ? `${n} ${n === 1 ? one : many}` : "");
-  return [part(d, "day", "days"), part(h, "hour", "hours"), part(mm, "min", "min")].filter(Boolean).join(" ") || "0 min";
-}
-
-const EVERY = [[1, "1 min"], [5, "5 min"], [10, "10 min"], [15, "15 min"], [30, "30 min"], [60, "1 hour"], [180, "3 hours"], [360, "6 hours"], [720, "12 hours"], [1440, "1 day"]];
-
-function showSlideshow() {
-  const ss = S.status && S.status.slideshow;
-  if (!ss) return;
-  const sc = S.status.schedule || {};
-  const b = $("#btnSlideToggle");
-  b.classList.toggle("on", ss.enabled);
-  b.textContent = ss.enabled ? "❚❚ Pause" : "▶ Play";
-  // Album: all, favourites, then every folder (new ones appear here).
-  const opts = [["", "All wallpapers"], ["fav", "Favourites"], ["live", "Live wallpapers"], ["livefav", "Live favourites"]].concat(S.folders.map((f) => [f.name, f.name]));
-  if (ss.source && !opts.some((o) => o[0] === ss.source)) opts.push([ss.source, ss.source]);
-  const html = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
-  if ($("#slideSource").dataset.html !== html) { $("#slideSource").innerHTML = html; $("#slideSource").dataset.html = html; }
-  $("#slideSource").value = ss.source || "";
-  $("#slideSource").disabled = !!sc.enabled;
-  $("#slideSource").title = sc.enabled ? "Day/night is on, so the Day and Night folders are playing" : "Which album the slideshow plays";
-  const ev = EVERY.some(([m]) => m === ss.intervalMin) ? EVERY : EVERY.concat([[ss.intervalMin, fmtMinutes(ss.intervalMin)]]).sort((a, c) => a[0] - c[0]);
-  const eh = ev.map(([m, l]) => `<option value="${m}">${l}</option>`).join("") + `<option value="custom">Custom…</option>`;
-  if ($("#slideEvery").dataset.html !== eh) { $("#slideEvery").innerHTML = eh; $("#slideEvery").dataset.html = eh; }
-  $("#slideEvery").value = ss.intervalMin;
-  $("#btnSlideOrder").classList.toggle("on", ss.order !== "name");
-  $$("input[name=smode]").forEach((r) => (r.checked = r.value === ss.mode));
-  const next = ss.enabled && ss.next ? " · next " + new Date(ss.next).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-  const now = ss.current && ss.current.length ? "Now: " + ss.current.join(", ") : "";
-  $("#slideInfo").textContent = now + next;
-  $("#slideInfo").title = now + next;
-  $("#btnSlidePrev").disabled = !ss.canGoBack;
-  $("#btnDayNight").classList.toggle("on", !!sc.enabled);
-  $("#btnDayNight").textContent = sc.enabled ? (sc.period === "night" ? "☾ Night" : "☀ Day") : "☀ Day/night";
-  $("#btnDayNight").title = sc.enabled ? `Day/night on: playing the ${sc.period === "night" ? "Night" : "Day"} folder. Click to turn off.` : "Day folder by day, Night folder at night";
-}
-
-function initLibrary() {
-  $("#btnLibRefresh").addEventListener("click", loadLibrary);
-  $("#btnLibPull").addEventListener("click", async (e) => {
-    const b = e.target;
-    b.disabled = true; b.textContent = "Pulling…";
-    const st = S.status || {};
-    const msgs = [], errs = [];
-    if (st.wallhavenUser || st.wallhavenKey) {
-      try {
-        const r = await api("/api/wallhaven/sync", {});
-        const n = r.downloaded ? r.downloaded.length : 0;
-        msgs.push(n ? `${n} new from ${r.collection}` : `${r.collection} up to date`);
-        if (r.errors && r.errors.length) errs.push(r.errors[0]);
-      } catch (err) { errs.push(err.message); }
-    }
-    const so = st.sources || {};
-    if (so.bing || so.apod || so.wikimedia || so.reddit || so.unsplash) {
-      try {
-        const r = await api("/api/sources/sync", {});
-        const n = r.downloaded ? r.downloaded.length : 0;
-        msgs.push(n ? `${n} new from sources` : "sources up to date");
-        if (r.errors && r.errors.length) errs.push(r.errors[0]);
-      } catch (err) { errs.push(err.message); }
-    }
-    if (!msgs.length && !errs.length) toast("Nothing to pull from yet: set up Wallhaven or sources in Settings", true);
-    else if (errs.length) toast((msgs.length ? msgs.join(" · ") + " · " : "") + errs[0], true);
-    else toast(msgs.join(" · "));
-    await loadLibrary();
-    b.disabled = false; b.textContent = "Pull new wallpapers";
-  });
-  $("#libTabs").addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-libtab]");
-    if (t) { S.libTab = t.dataset.libtab; renderLibrary(); $("#libGrid").scrollTop = 0; return; }
-    if (e.target.closest("[data-livemake]")) { liveMake(); return; }
-    if (e.target.closest("[data-libnew]")) { const n = await newFolder(); if (n) { S.libTab = n; await loadLibrary(); } return; }
-    if (e.target.closest("[data-libren]")) {
-      const to = (prompt(`Rename folder ${S.libTab} to`, S.libTab) || "").trim();
-      if (!to || to === S.libTab) return;
-      try { await api("/api/folders", { action: "rename", name: S.libTab, to }); S.libTab = to; toast("Folder renamed"); await loadLibrary(); } catch (err) { fail(err); }
-      return;
-    }
-    if (e.target.closest("[data-libdel]")) {
-      if (!confirm(`Delete the folder ${S.libTab}? Its wallpapers stay in the library.`)) return;
-      try { await api("/api/folders", { action: "delete", name: S.libTab }); toast("Folder deleted"); S.libTab = "all"; await loadLibrary(); } catch (err) { fail(err); }
-    }
-  });
-  $("#folderMenu").addEventListener("change", async (e) => {
-    const c = e.target.closest("[data-fold]");
-    if (!c) return;
-    const im = S.lib[+$("#folderMenu").dataset.i];
-    try {
-      const r = await api("/api/rate", { image: im.path, folder: c.dataset.fold, in: c.checked });
-      im.folders = r.folders || [];
-      const f = S.folders.find((x) => x.name === c.dataset.fold);
-      if (f) f.count += c.checked ? 1 : -1;
-      const keepOpen = $("#folderMenu").dataset.i;
-      renderLibrary();
-      const btn = $(`[data-fmenu="${keepOpen}"]`);
-      if (btn) openFolderMenu(+keepOpen, btn); else closeFolderMenu();
-    } catch (err) { fail(err); c.checked = !c.checked; }
-  });
-  $("#folderMenu").addEventListener("click", async (e) => {
-    if (!e.target.closest("[data-foldnew]")) return;
-    const i = +$("#folderMenu").dataset.i;
-    closeFolderMenu();
-    if (await newFolder(i)) await loadLibrary();
-  });
-  document.addEventListener("mousedown", (e) => { if (!e.target.closest("#folderMenu") && !e.target.closest("[data-fmenu]")) closeFolderMenu(); });
-  $("#libGrid").addEventListener("scroll", closeFolderMenu);
-  $("#btnDayNight").addEventListener("click", async () => {
-    const sc = (S.status && S.status.schedule) || {};
-    const on = !sc.enabled;
-    if (on && !sc.dayCount && !sc.nightCount) { toast("Add wallpapers to the Day and Night folders first (Folders ▾ on each wallpaper)", true); return; }
-    try {
-      await api("/api/config", { schedule: { enabled: on } });
-      await loadStatus();
-      const s2 = S.status.schedule;
-      toast(on ? `Day/night on: it's ${s2.period}, showing the ${s2.period === "day" ? "Day" : "Night"} folder` + (s2.sunrise ? ` (sunrise ${s2.sunrise}, sunset ${s2.sunset})` : "") : "Day/night off: the slideshow uses all wallpapers");
-    } catch (e) { fail(e); }
-  });
-  const step = async (back) => {
-    try { const r = await api("/api/slideshow/next", { back }); toast((back ? "Back to " : "Now showing ") + r.images.join(", ")); await loadStatus(); loadLibrary(); } catch (e) { fail(e); }
-  };
-  $("#btnSlideNext").addEventListener("click", () => step(false));
-  $("#btnSlidePrev").addEventListener("click", () => step(true));
-  $("#btnSlideToggle").addEventListener("click", async () => {
-    try { await api("/api/slideshow", { enabled: !S.status.slideshow.enabled }); await loadStatus(); } catch (e) { fail(e); }
-  });
-  const showCustom = (on) => {
-    $("#everyCustom").classList.toggle("hidden", !on);
-    $("#slideEvery").classList.toggle("hidden", on);
-    if (on) {
-      // Start from the current interval in the biggest unit it divides into.
-      const m = (S.status && S.status.slideshow.intervalMin) || 30;
-      const u = m % 1440 === 0 ? 1440 : m % 60 === 0 ? 60 : 1;
-      $("#everyUnit").value = String(u); $("#everyNum").value = m / u;
-      $("#everyNum").focus(); $("#everyNum").select();
-    }
-  };
-  const setCustom = () => {
-    const n = parseFloat($("#everyNum").value), u = parseInt($("#everyUnit").value, 10);
-    const m = Math.round(n * u);
-    if (!isFinite(m) || m < 1 || m > 30 * 1440) { toast("Pick 1 minute to 30 days", true); return; }
-    api("/api/slideshow", { intervalMin: m }).then(async () => { showCustom(false); await loadStatus(); toast("Changes every " + fmtMinutes(m)); }).catch(fail);
-  };
-  $("#slideEvery").addEventListener("change", (e) => {
-    if (e.target.value === "custom") { showCustom(true); return; }
-    api("/api/slideshow", { intervalMin: parseInt(e.target.value, 10) }).then(loadStatus).catch(fail);
-  });
-  $("#everySet").addEventListener("click", setCustom);
-  $("#everyNum").addEventListener("keydown", (e) => { if (e.key === "Enter") setCustom(); if (e.key === "Escape") { showCustom(false); showSlideshow(); } });
-  $("#everyCancel").addEventListener("click", () => { showCustom(false); showSlideshow(); });
-  $("#btnSlideOrder").addEventListener("click", () => {
-    const shuffle = !$("#btnSlideOrder").classList.contains("on");
-    api("/api/slideshow", { order: shuffle ? "shuffle" : "name" }).then(() => { toast(shuffle ? "Shuffle on" : "Shuffle off: playing by file name"); return loadStatus(); }).catch(fail);
-  });
-  $("#btnSlideMore").addEventListener("click", () => $("#slideMenu").classList.toggle("hidden"));
-  document.addEventListener("mousedown", (e) => { if (!e.target.closest(".morewrap")) $("#slideMenu").classList.add("hidden"); });
-  $$("input[name=smode]").forEach((r) => r.addEventListener("change", () => api("/api/slideshow", { mode: r.value }).then(() => { toast("Saved"); return loadStatus(); }).catch(fail)));
-  $("#slideSource").addEventListener("change", (e) => api("/api/slideshow", { source: e.target.value }).then(async () => {
-    await loadStatus();
-    toast(`Slideshow plays ${e.target.value ? e.target.options[e.target.selectedIndex].text : "all wallpapers"}` + (S.status.slideshow.enabled ? "" : ". Press Play to start, or ⏭ for the next one now."));
-  }).catch(fail));
-  $("#libGrid").addEventListener("click", async (e) => {
-    const rb = e.target.closest("[data-rate]");
-    if (rb) {
-      const im = S.lib[+rb.dataset.i];
-      const rating = im.rating === rb.dataset.rate ? "none" : rb.dataset.rate;
-      try {
-        const r = await api("/api/rate", { image: im.path, rating });
-        toast(rating === "fav" ? `${im.name} is a favourite` : rating === "ban" ? `${im.name} won't show in the slideshow` + (r.skipped ? "; moved on to the next one" : "") : `${im.name}: rating cleared`);
-        await loadLibrary(); if (r.skipped) loadStatus();
-      } catch (err) { fail(err); }
-      return;
-    }
-    const rmb = e.target.closest("[data-remove]");
-    if (rmb) {
-      const im = S.lib[+rmb.dataset.remove];
-      if (!confirm(`Remove ${im.name} from the library?\n\nThe file goes to the Recycle Bin (you can restore it from there), and Wallhaven sync and your sources won't download it again.`)) return;
-      try {
-        const r = await api("/api/remove", { image: im.name });
-        toast(`${im.name} moved to the Recycle Bin` + (r.wasOnScreen ? ". It stays on screen until the next wallpaper." : ""));
-        await loadLibrary();
-      } catch (err) { fail(err); }
-      return;
-    }
-    const fb = e.target.closest("[data-fmenu]");
-    if (fb) {
-      const m = $("#folderMenu");
-      if (!m.classList.contains("hidden") && m.dataset.i === fb.dataset.fmenu) closeFolderMenu(); else openFolderMenu(+fb.dataset.fmenu, fb);
-      return;
-    }
-    const el = e.target.closest("[data-i]");
-    if (!el) return;
-    const im = S.lib[+el.dataset.i];
-    const act = el.dataset.act || "show";
-    if (act === "show") { S.img = im.path; LV.preview = "image"; await liveSyncMode(); switchTab("layout"); render(); toast("Showing " + im.name + ". Save & apply to set it."); }
-    if (act === "apply") {
-      try {
-        el.disabled = true;
-        const mode = $("#libMode").value;
-        const res = await api("/api/apply", { images: [im.path], mode });
-        S.img = null; LV.preview = null;
-        toast(`Applied ${im.name} in ${res.totalMs} ms`);
-        await refresh(); await liveChanged(); loadLibrary();
-      } catch (e2) { fail(e2); } finally { el.disabled = false; }
-    }
   });
 }
 
@@ -1192,32 +983,6 @@ function initDesktops() {
       await refresh();
     } catch (e) { $("#desktopsMsg").textContent = ""; fail(e); }
   });
-}
-
-// ---- settings -----------------------------------------------------------------------
-function initSettings() {
-  $("#btnDirSave").addEventListener("click", () => api("/api/config", { wallpaperDir: $("#inpDir").value.trim() }).then(() => { toast("Folder saved"); loadLibrary(); }).catch(fail));
-  $("#chkAuto").addEventListener("change", (e) => api("/api/config", { autoSwitch: e.target.checked }).then(() => toast("Saved")).catch(fail));
-  const act = async (action) => {
-    const name = $("#inpLayoutName").value.trim();
-    try {
-      if (action === "delete") {
-        if (!confirm(`Delete layout "${S.view}"?`)) return;
-        await api("/api/layout/action", { action, name: S.view });
-        S.view = "";
-      } else {
-        if (!name) { toast("Type a layout name first", true); return; }
-        await api("/api/layout/action", { action, name, from: S.view });
-        S.view = name;
-      }
-      $("#inpLayoutName").value = "";
-      toast("Done"); await refresh();
-    } catch (e) { fail(e); }
-  };
-  $("#btnLayoutCopy").addEventListener("click", () => act("copy"));
-  $("#btnLayoutRename").addEventListener("click", () => act("rename"));
-  $("#btnLayoutDelete").addEventListener("click", () => act("delete"));
-  $("#btnImportSP").addEventListener("click", () => api("/api/layout/import-superpaper", { layout: S.view }).then(() => { toast("Imported"); refresh(); }).catch(fail));
 }
 
 // ---- wallhaven ----------------------------------------------------------------------
@@ -1309,138 +1074,6 @@ function initWallhaven() {
   });
 }
 
-// ---- settings: groups, startup, hotkeys -----------------------------------------------
-function loadSettingsExtra() {
-  const st = S.status;
-  if (!st) return;
-  $("#chkAutostart").checked = !!st.autostart;
-  $("#chkTray").checked = !!st.tray;
-  if (document.activeElement !== $("#inpWhUser")) $("#inpWhUser").value = st.wallhavenUser || "";
-  $("#inpWhKey").placeholder = st.wallhavenKey ? "API key saved (paste to replace)" : "API key";
-  const ws = st.wallhavenSync || {};
-  $("#chkWhSync").checked = !!ws.enabled;
-  if (document.activeElement !== $("#inpWhSync")) $("#inpWhSync").value = ws.collection || "Spanwall";
-  loadSettingsNew(st);
-  $("#whSyncInfo").textContent = ws.lastRun ? `last sync ${new Date(ws.lastRun).toLocaleString()}: ${ws.lastResult}` : "not synced yet";
-  // Groups: a select per monitor (group 1..n or own image).
-  const groupOf = {};
-  (st.groups || []).forEach((g, gi) => { if (g.length > 1) g.forEach((n) => (groupOf[n] = gi + 1)); });
-  const n = S.displays.length;
-  $("#groupList").innerHTML = `<div class="glist">` + S.displays.map((d, i) => `<span>${i + 1} · ${esc(d.name)}</span>
-    <select data-n="${i + 1}"><option value="0">Own image</option>${Array.from({ length: n }, (_, k) => `<option value="${k + 1}" ${groupOf[i + 1] === k + 1 ? "selected" : ""}>Group ${k + 1}</option>`).join("")}</select>`).join("") + `</div>`;
-  if (!$("#hotkeyList").contains(document.activeElement)) {
-    const names = { next: "Next wallpaper", previous: "Previous wallpaper", pause: "Start or pause slideshow", open: "Open this page", favorite: "Favourite this wallpaper", ban: "Never show this wallpaper" };
-    $("#hotkeyList").innerHTML = Object.entries(names).map(([a, label]) => `<span>${label}</span><input data-hk="${a}" value="${esc((st.hotkeys || {})[a] || "")}" spellcheck="false">`).join("");
-  }
-}
-
-function initSettingsExtra() {
-  $("#btnGroupsSave").addEventListener("click", async () => {
-    const groups = {};
-    $$("#groupList select").forEach((sel) => { const g = +sel.value; if (g) (groups[g] = groups[g] || []).push(sel.dataset.n); });
-    const list = Object.values(groups);
-    if (list.some((g) => g.length < 2)) { toast("A group needs at least two monitors; use Own image for one", true); return; }
-    try { await api("/api/config", { groups: list }); toast("Span groups saved"); await loadStatus(); loadSettingsExtra(); } catch (e) { fail(e); }
-  });
-  $("#btnGroupsClear").addEventListener("click", () => api("/api/config", { groups: [] }).then(async () => { toast("Spanning everything"); await loadStatus(); loadSettingsExtra(); }).catch(fail));
-  $("#chkAutostart").addEventListener("change", (e) => api("/api/config", { autostart: e.target.checked }).then(() => toast(e.target.checked ? "Starts at sign-in" : "Won't start at sign-in")).catch(fail));
-  $("#btnWhSave").addEventListener("click", async () => {
-    const body = { wallhavenUser: $("#inpWhUser").value.trim() };
-    const k = $("#inpWhKey").value.trim();
-    if (k) body.wallhavenKey = k;
-    try { await api("/api/config", body); $("#inpWhKey").value = ""; toast("Wallhaven account saved"); await loadStatus(); loadSettingsExtra(); } catch (e) { fail(e); }
-  });
-  $("#chkWhSync").addEventListener("change", (e) => api("/api/config", { wallhavenSync: e.target.checked, wallhavenSyncCollection: $("#inpWhSync").value.trim() }).then(() => toast(e.target.checked ? "Auto-download on; syncing now" : "Auto-download off")).catch(fail));
-  $("#inpWhSync").addEventListener("change", (e) => api("/api/config", { wallhavenSyncCollection: e.target.value.trim() }).then(() => toast("Collection saved")).catch(fail));
-  $("#btnWhSyncNow").addEventListener("click", async (e) => {
-    e.target.disabled = true; $("#whSyncInfo").textContent = "syncing…";
-    try { const r = await api("/api/wallhaven/sync", {}); toast(`${r.downloaded ? r.downloaded.length : 0} new from ${r.collection}`); } catch (err) { fail(err); }
-    e.target.disabled = false; await loadStatus(); loadSettingsExtra();
-  });
-  $("#btnWhKeyRemove").addEventListener("click", () => api("/api/config", { wallhavenKey: "" }).then(async () => { toast("Key removed"); await loadStatus(); loadSettingsExtra(); }).catch(fail));
-  $("#chkTray").addEventListener("change", (e) => api("/api/config", { tray: e.target.checked }).then(() => toast("Saved")).catch(fail));
-  $("#btnHotkeysSave").addEventListener("click", async () => {
-    const hk = {};
-    $$("#hotkeyList input").forEach((i) => (hk[i.dataset.hk] = i.value.trim().toLowerCase()));
-    try { await api("/api/config", { hotkeys: hk }); toast("Hotkeys saved"); await loadStatus(); } catch (e) { fail(e); }
-  });
-}
-
-// ---- settings: setups, smart framing, look, day and night, sources ------------------
-function loadSettingsNew(st) {
-  const ps = (st.profiles || []).slice().sort((a, b) => (b.current - a.current) || b.count - a.count);
-  $("#profileList").innerHTML = ps.length ? `<div class="plist">` + ps.map((p) => `
-    <span>${esc((p.monitors || []).join(" + ") || p.count + " monitors")} ${p.current ? '<span class="cur">connected now</span>' : ""}</span>
-    <span class="muted">layout ${esc(p.layout)} · ${esc(p.mode)} · ${esc((p.images || []).join(", "))}</span>
-    <button data-forget="${esc(p.key)}">Forget</button>`).join("") + `</div>` : `<p class="muted">None yet. Apply a wallpaper and this setup is remembered.</p>`;
-  $("#chkSmart").checked = !!st.smartFrame;
-  const sy = st.sync || {};
-  $("#chkAccent").checked = !!sy.accent;
-  $("#chkLock").checked = !!sy.lockScreen;
-  $("#lookInfo").textContent = sy.last ? "Last: " + sy.last : (sy.accent || sy.lockScreen ? "Takes effect with the next wallpaper." : "");
-  const sc = st.schedule || {};
-  $("#chkSched").checked = !!sc.enabled;
-  if (!$("#sunPick").contains(document.activeElement) && document.activeElement !== $("#schedMode")) {
-    $("#schedMode").value = sc.mode || "sun";
-    if (sc.lat || sc.lon) { $("#inpLat").value = sc.lat; $("#inpLon").value = sc.lon; }
-  }
-  $("#sunPick").classList.toggle("hidden", $("#schedMode").value !== "sun");
-  $("#schedInfo").textContent = `${sc.enabled ? "On" : "Off"} · it's ${sc.period || "?"} now` + (sc.sunrise ? ` · sunrise ${sc.sunrise}, sunset ${sc.sunset}` : "") +
-    (sc.mode === "theme" ? " (Windows is in " + (sc.period === "day" ? "light" : "dark") + " mode)" : "") + ` · Day folder ${sc.dayCount || 0}, Night folder ${sc.nightCount || 0}`;
-  const so = st.sources || {};
-  if (!$("#tab-settings").contains(document.activeElement) || document.activeElement.type === "checkbox") {
-    $$("[data-src]").forEach((c) => (c.checked = !!so[c.dataset.src]));
-    $("#inpSubs").value = so.subreddits || "";
-    $("#inpQuery").value = so.query || "";
-    $("#inpMinW").value = so.minWidth || 2560;
-    $("#inpNasaKey").placeholder = so.nasaKey ? "NASA key saved (paste to replace)" : "NASA API key (optional)";
-    $("#inpUnsplashKey").placeholder = so.unsplashKey ? "Unsplash key saved (paste to replace)" : "Unsplash access key";
-  }
-  $("#srcInfo").textContent = so.lastRun ? `last check ${new Date(so.lastRun).toLocaleString()}: ${so.lastResult}` : "not checked yet";
-}
-
-function initSettingsNew() {
-  const save = (body, msg) => api("/api/config", body).then(async () => { toast(msg); await loadStatus(); loadSettingsExtra(); }).catch(fail);
-  $("#profileList").addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-forget]");
-    if (!b) return;
-    try { await api("/api/profiles", { forget: b.dataset.forget }); toast("Setup forgotten"); await loadStatus(); loadSettingsExtra(); } catch (err) { fail(err); }
-  });
-  $("#chkSmart").addEventListener("change", (e) => save({ smartFrame: e.target.checked }, e.target.checked ? "Smart framing on (next wallpaper)" : "Smart framing off"));
-  $("#chkAccent").addEventListener("change", (e) => save({ accent: e.target.checked }, e.target.checked ? "Accent colour follows the wallpaper from the next change" : "Accent colour left alone"));
-  $("#chkLock").addEventListener("change", (e) => save({ lockScreen: e.target.checked }, e.target.checked ? "Lock screen follows the wallpaper from the next change" : "Lock screen left alone"));
-  $("#schedMode").addEventListener("change", () => $("#sunPick").classList.toggle("hidden", $("#schedMode").value !== "sun"));
-  $("#btnGeo").addEventListener("click", () => {
-    if (!navigator.geolocation) { toast("This browser can't share a location; type it in", true); return; }
-    navigator.geolocation.getCurrentPosition((p) => {
-      $("#inpLat").value = p.coords.latitude.toFixed(3); $("#inpLon").value = p.coords.longitude.toFixed(3);
-      toast("Location filled in. Save to use it.");
-    }, (err) => toast("Location unavailable: " + err.message, true), { timeout: 15000 });
-  });
-  $("#btnSchedSave").addEventListener("click", () => {
-    const mode = $("#schedMode").value;
-    const sc = { mode };
-    if (mode === "sun") { sc.lat = parseFloat($("#inpLat").value) || 0; sc.lon = parseFloat($("#inpLon").value) || 0; }
-    save({ schedule: sc }, "Saved");
-  });
-  $("#chkSched").addEventListener("change", (e) => save({ schedule: { enabled: e.target.checked } }, e.target.checked ? "Day and night on" : "Day and night off"));
-  $("#btnSrcSave").addEventListener("click", async () => {
-    const sources = { subreddits: $("#inpSubs").value, query: $("#inpQuery").value, minWidth: parseInt($("#inpMinW").value, 10) || 2560 };
-    $$("[data-src]").forEach((c) => (sources[c.dataset.src] = c.checked));
-    const body = { sources };
-    if ($("#inpNasaKey").value.trim()) body.nasaKey = $("#inpNasaKey").value.trim();
-    if ($("#inpUnsplashKey").value.trim()) body.unsplashKey = $("#inpUnsplashKey").value.trim();
-    if (sources.unsplash && !body.unsplashKey && !(S.status.sources || {}).unsplashKey) { toast("Unsplash needs an access key (free at unsplash.com/developers)", true); return; }
-    await save(body, "Sources saved; checking them now");
-    $("#inpNasaKey").value = ""; $("#inpUnsplashKey").value = "";
-  });
-  $("#btnSrcNow").addEventListener("click", async (e) => {
-    e.target.disabled = true; $("#srcInfo").textContent = "checking…";
-    try { const r = await api("/api/sources/sync", {}); toast(`${r.downloaded ? r.downloaded.length : 0} new from ${r.checked} checked` + (r.errors && r.errors.length ? ` · ${r.errors[0]}` : ""), !!(r.errors && r.errors.length && !(r.downloaded || []).length)); } catch (err) { fail(err); }
-    e.target.disabled = false; await loadStatus(); loadSettingsExtra();
-  });
-}
-
 // ---- tabs, events, start ------------------------------------------------------------
 function switchTab(name) {
   $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
@@ -1449,7 +1082,7 @@ function switchTab(name) {
   if (name === "library") loadLibrary();
   if (name === "desktops") loadDesktops();
   if (name === "wallhaven") { whInit(); whCollections(); if (!WH.results.length) whSearch(false); }
-  if (name === "settings") loadSettingsExtra();
+  if (name === "settings") loadSettings();
   liveTab(name === "layout");
 }
 
@@ -1464,11 +1097,11 @@ function listen() {
     const what = JSON.parse(e.data);
     try {
       await loadStatus();
-      if (what === "proposal") { const r = await api("/api/align"); if (r.proposal) { switchTab("layout"); showProposal(r.proposal); toast("A photo calibration result is ready"); } }
+      if (what === "proposal") { const r = await api("/api/align"); if (r.proposal) { switchTab("layout"); showProposal(r.proposal); } }
       if (["layout", "config", "monitors", "wallpaper"].includes(what) && !S.dragging && !isDirty()) await loadLayout();
       if (["library", "wallpaper"].includes(what) && $("#tab-library").classList.contains("active")) loadLibrary();
       if (what === "live" || what === "wallpaper") await liveChanged(); // an applied image turns the animation off
-      if (what === "config" && $("#tab-settings").classList.contains("active")) loadSettingsExtra();
+      if (what === "config" && $("#tab-settings").classList.contains("active")) loadSettings();
       else render();
     } catch { /* app restarting */ }
   });
@@ -1484,6 +1117,6 @@ window.addEventListener("beforeunload", (e) => {
 $$("nav button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 try { $("#chkPersp").checked = localStorage.getItem("spanwall.persp") !== "0"; } catch (e) { /* default on */ }
 $("#chkPersp").addEventListener("change", (e) => { try { localStorage.setItem("spanwall.persp", e.target.checked ? "1" : "0"); } catch (err) { /* ignore */ } render(); });
-initCanvas(); initToolbar(); initWelcome(); initPhoto(); initLibrary(); initWallhaven(); initDesktops(); initSettings(); initSettingsExtra(); initSettingsNew();
+initCanvas(); initToolbar(); initSide(); initSideGrip(); initWelcome(); initPhoto(); initLibrary(); initWallhaven(); initDesktops(); initSettings();
 refresh().then(showWelcomeIfNeeded).then(() => liveChanged()).catch(fail); // live-ui.js loads after this file
 listen();

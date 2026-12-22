@@ -38,6 +38,11 @@ Linux).
   Desktop modes same/individual/panorama; per-desktop slices cached in cache\desktops.
 - Monitor watcher: polls GetSystemMetrics signature every 2 s; on change picks the saved
   layout matching the attached monitors (ChooseLayout) and re-applies.
+- Startup check (`Server.checkShown`, `app/shown_windows.go`): the watcher only sees changes
+  while it runs, so at startup `RepaintReason` reads each monitor's wallpaper and re-applies
+  if a slice is deleted, blank or from another apply. Wallpapers set outside Spanwall are left
+  alone. `cleanOld` keeps slices Windows still has assigned to a disconnected monitor
+  (deleting them made the laptop screen come back black, Dec 12 2026).
 - Stale Explorer (`server/explorer_windows.go`, `win/explorer_windows.go`): after a dock
   reconnect Explorer's IDesktopWallpaper table can stay stale (blank slots, old port paths,
   no RECT for live monitors), so it sees fewer monitors than SM_CMONITORS (`Session.Stale`).
@@ -56,9 +61,38 @@ Linux).
     brute-force search (`simSearch`) and LM refinement limited to 7% corner drift and
     25% area change. Low-detail images (fog) otherwise stretch onto wrong spots that
     score higher than the truth.
+  - `rig.go` SolveRig: one pinhole camera (focal length, 3 radial terms, optical centre) and
+    every screen as a flat or cylindrical panel of known mm size (6 DOF pose + bend), robust LM
+    over all dots together. `Apply` gives photo px, `ApplyIdeal` the lens-free view that layouts
+    use. `photo.go` ReadDots wraps it: re-finds missed dots, drops hidden ones, and falls back to
+    the per-screen Curve fit when the rig's rms is > 1.5 units. On 5 real photos: 0.2-0.3 px rms
+    (held-out dots 0.2-0.45), against 1.2-1.9 px for Curve. `rig_test.go` has a synthetic desk with
+    known truth; `bench_test.go` runs on photos in `local\` when they exist.
   - `solve.go` maps every screen into the anchor's (Dell's) plane: similarity for
     position/scale/roll plus the perspective quad (corners in desk mm).
-- `app/photo_windows.go` ShowPhotoPattern, AlignPhoto (pattern/wallpaper/auto), saves the
+- `internal/curtain`: topmost full-screen windows, one per monitor, for the photo dots and the
+  "Check on my screens" lines, so open windows and live wallpapers don't matter and the wallpaper
+  isn't touched. Click or Esc closes. Live calibration still draws as wallpaper (live host hidden).
+- `server/phone_windows.go` + `phone.html`: opt-in phone link on port 47921 (random token path,
+  private and Tailscale peers only, QR from rsc.io/qr, closes on apply, discard or 15 idle min).
+  `POST /api/photo-phone {"local":true}` listens on 127.0.0.1 only: use that for tests, since
+  listening on the network makes Windows show its firewall prompt.
+- Browser UI files: `app.js` (shell, layout editor, status), `live-ui.js` (scene settings panel),
+  `library-ui.js`, `settings-ui.js`, `photo-ui.js` (Calibration panel; "By eye" is live calibration).
+  - The editor is locked (`S.edit` null) until Edit position ("image") or Move monitors ("monitors"):
+    wheel, drag and keys do nothing before that. `editMark`/`editUndo`, `revertEdits` for Cancel.
+  - Scene settings: every change goes through `liveChange` -> `liveSend` (one save at a time per
+    scene, last value wins, retried until it lands); `#liveBar` data-state says saving, fresh, saved
+    or error. Undo history is per page; versions (6 per scene) and the panel width are in localStorage.
+  - Settings tab: switches save at once (`setConfig`, flips back if it fails); text fields are in
+    `fieldGroup`s with Save / Put back, and status updates never overwrite unsaved text.
+  - Redraw with `put(el, html)`, which leaves unchanged HTML alone, so clicks and focus survive updates.
+- Photo panel: `web/static/photo-ui.js`, one panel whose step comes from `/api/status`
+  (`photo`, `overlay`) and the pending proposal. `/api/align/check`, `/api/align/discard`.
+- `geometry.AnchorFrame`: a photo result keeps the anchor's centre and true size. It used to take
+  the anchor's bounding box for its size, so the desk grew a few percent with every calibration.
+  Monitors not in the photo are carried along at the new scale (`Proposal.Rest`, `Placement.Rebase`).
+- `app/photo_windows.go` PhotoPattern, AlignPhoto (pattern/wallpaper/auto), saves the
   prior (per-monitor photo homography normalized by photo width) in config `photo`.
   Wallpaper mode re-predicts missed screens from how the matched ones moved.
 - Phase 6:
@@ -76,7 +110,7 @@ Linux).
   - Autostart: `launch.SetAutostart` HKCU Run "Spanwall" = conhost --headless spanwall.exe start.
 - Phase 7:
   - `vision/curve.go` Curve = homography + cubic correction, fitted jointly (alternating) to the
-    matched dots; `SolveCurves` stores a 17x9 `Placement.Mesh` (desk mm) per monitor. Rendering
+    matched dots (since Dec 2026 only the fallback, see `rig.go`); `SolveCurves` stores a 17x9 `Placement.Mesh` (desk mm) per monitor. Rendering
     uses `render.MeshWarp` (any `render.Mapper`), the live pattern `pattern.CalibrationMap`.
     Wallpaper-mode photos only give homographies, so they produce quads, not meshes.
   - Framing per image, or per image and span group (`app.FrameKey`).
@@ -133,14 +167,17 @@ Linux).
     the world in world mm; `Config.Live.Frames[scene]` places it exactly like an image's Frame
     (cover Box, zoom, dx/dy, flips, rotate), default zoom 1.5 = 1:1. The page's `makeFrame`
     turns that into an affine desk->world map (shader uniforms uA, uT); the mask and
-    `g.monitors` boxes are computed in world terms. `/api/live/frame` GET/POST.
+    `g.monitors` boxes are computed in world terms. The mask covers every cell an edge touches
+    plus a margin, not just cells whose centre is on a monitor: scenes skip unmasked cells, and
+    centre-only left strips up to 7 px unpainted along curved and slanted edges (Dec 2026). After editing
+    `runtime.js`, restart the host (`POST /api/live` enabled false, then true): `reload` only
+    reloads the scene, so the desktop keeps the old code. `/api/live/frame` GET/POST.
   - Editor: the Layout tab follows the desktop (`liveSyncMode`): live mode while a scene is on,
-    image mode otherwise; Library "Show in editor" or opening a scene previews the other kind
+    image mode otherwise; Library "See it on my layout" or opening a scene previews the other kind
     (`LV.preview`) until the desktop changes. Live mode (`live-ui.js`, `live-mode` class trims the
-    toolbar) is the normal SVG layout editor with "Move scene" on (off drags monitors) and
-    the scene's canvas as the image (a `?snapshot=1&world=1` PNG, `<name>.world.png`, version
-    includes charMM), framed with the image tools and saved per scene; the side panel shows a
-    small live preview, the scene's details and a snapshot picker. Saved layouts are untouched. Library has a built-in "Live wallpapers" tab: snapshot cards (made by the editor,
+    toolbar) is the normal SVG layout editor with the scene's canvas as the image (a `?snapshot=1&world=1` PNG, `<name>.world.png`, version
+    includes charMM), framed with the image tools and saved per scene; the side panel has
+    the scene's settings and a snapshot picker (Scenes). Saved layouts are untouched. Library has a built-in "Live wallpapers" tab: snapshot cards (made by the editor,
     `cache\live-thumbs\<name>.png` + `.ver` = scene version), fav/ban as `live:<name>` in
     `Config.Ratings`, Apply, Edit code; a "Live favourites" tab lists the starred ones (the plain
     Favourites tab is images only). Slideshow album "live" steps scenes (`liveStep`,

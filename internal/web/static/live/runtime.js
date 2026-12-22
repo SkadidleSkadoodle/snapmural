@@ -149,6 +149,7 @@ function makeGrid(desk, def, F) {
 function placeMonitors(G, desk, F) {
   const { cols, rows, cw, ch } = G;
   G.mask.fill(WORLD || EDITOR ? 1 : 0); // the canvas view and the editor show the whole canvas
+  const on = WORLD || EDITOR ? null : new Uint8Array(cols * rows); // cells whose middle is on a monitor
   G.monitors = [];
   for (const m of desk.monitors) {
     const poly = outline(m).map(([x, y]) => F.toWorld(x, y));
@@ -156,10 +157,17 @@ function placeMonitors(G, desk, F) {
     for (const [x, y] of poly) { bx0 = Math.min(bx0, x); by0 = Math.min(by0, y); bx1 = Math.max(bx1, x); by1 = Math.max(by1, y); }
     const c0 = Math.max(0, Math.floor(bx0 / cw)), r0 = Math.max(0, Math.floor(by0 / ch));
     const c1 = Math.min(cols - 1, Math.floor(bx1 / cw)), r1 = Math.min(rows - 1, Math.floor(by1 / ch));
-    if (!WORLD && !EDITOR) for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-      if (inside(poly, (c + 0.5) * cw, (r + 0.5) * ch)) G.mask[r * cols + c] = 1;
+    if (on) for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      if (inside(poly, (c + 0.5) * cw, (r + 0.5) * ch)) on[r * cols + c] = 1;
     }
     G.monitors.push({ id: m.id, name: m.name, primary: !!m.primary, x: bx0, y: by0, w: bx1 - bx0, h: by1 - by0, c0, r0, c1, r1, cc: ((c0 + c1) / 2) | 0, cr: ((r0 + r1) / 2) | 0 });
+  }
+  // Slanted and curved edges cut through cells whose middle is off the monitor, and
+  // those show too: mark the cells around as well, or a scene leaves the last few
+  // pixels along the edge unpainted.
+  if (on) for (let r = 0, i = 0; r < rows; r++) for (let c = 0; c < cols; c++, i++) {
+    if (!on[i] || (c > 0 && c < cols - 1 && r > 0 && r < rows - 1 && on[i - 1] && on[i + 1] && on[i - cols] && on[i + cols])) { if (on[i]) G.mask[i] = 1; continue; }
+    for (let y = Math.max(0, r - 2); y <= Math.min(rows - 1, r + 2); y++) for (let x = Math.max(0, c - 3); x <= Math.min(cols - 1, c + 3); x++) G.mask[y * cols + x] = 1;
   }
   G.main = G.monitors.find((m) => m.primary) || G.monitors.reduce((a, b) => (!a || b.w * b.h > a.w * a.h ? b : a), null) || { c0: 0, r0: 0, c1: cols - 1, r1: rows - 1, cc: cols >> 1, cr: rows >> 1 };
   // g.home / g.anchor: the same boxes under the default framing. Scenes lay
@@ -461,6 +469,15 @@ function editorMeshes(v) {
   return [{ nx: 2, ny: 2, px: px(world), mm: world, dim: 0.4 }, ...st.desk.monitors.map((m) => ({ nx: m.nx, ny: m.ny, px: px(m.mm), mm: m.mm }))];
 }
 
+// The editor's pane changed size (its side panel was dragged): the scene keeps running.
+function resizeEditor() {
+  const v = views[0], w = Math.round(innerWidth * devicePixelRatio), h = Math.round(innerHeight * devicePixelRatio);
+  if (!v || !g || !w || !h || (w === v.w && h === v.h)) return;
+  v.cv.width = v.w = w; v.cv.height = v.h = h;
+  v.cv.style.width = innerWidth + "px"; v.cv.style.height = innerHeight + "px";
+  setMeshes(v, editorMeshes(v)); render(false); schedule();
+}
+
 function dropViews() {
   for (const v of views) { const x = v.gl.getExtension("WEBGL_lose_context"); if (x) x.loseContext(); v.cv.remove(); }
   views = [];
@@ -728,6 +745,7 @@ addEventListener("message", (e) => {
   }
 });
 document.addEventListener("visibilitychange", () => { for (const v of views) v.dirty = true; schedule(); });
-if (PREVIEW) addEventListener("resize", () => window.spanwall.reload());
+if (EDITOR) addEventListener("resize", resizeEditor);
+else if (PREVIEW) addEventListener("resize", () => window.spanwall.reload());
 if (EDITOR) tell({ type: "hello" });
 window.spanwall.reload();
